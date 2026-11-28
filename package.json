@@ -9,6 +9,7 @@
     "start": "next start",
     "types:check": "next typegen && tsc --noEmit",
     "lint": "biome check",
+    "lint:content": "bun scripts/check-pages.ts",
     "format": "biome format --write"
   },
   "dependencies": {

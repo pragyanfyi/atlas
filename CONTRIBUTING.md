@@ -23,11 +23,14 @@ Before opening a PR, make sure these pass (CI runs the same checks):
 
 ```bash
 bun run lint
+bun run lint:content
 bun run types:check
 bun run build
 ```
 
 `bun run format` auto-formats with Biome.
+
+`bun run lint:content` checks that every written page follows the shared page shape: section order, one-sentence rule, a bold fix in each pitfall, and the voice rules. The shape is described at the top of `scripts/check-pages.ts`, and each error says how to fix it.
 
 ## Workflow
 
