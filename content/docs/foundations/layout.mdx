@@ -43,6 +43,14 @@ Two details follow from this:
 - **Layout runs on the thread that commits**, which is usually the JavaScript thread. A long layout, like a big tree of text appearing at once, delays your JavaScript, not the main thread.
 - **Yoga only redoes what changed.** A node whose style or content changes is marked dirty, along with its ancestors, since their sizes may depend on it. Clean subtrees reuse their last result.
 
+<UnderTheHood title="why a small change can move a lot">
+
+When a node's size changes, Yoga marks it and every ancestor dirty, because a parent's size can depend on its children. On the next commit, Yoga re-lays out each dirty node, and that can move the node's siblings and their children too.
+
+So a status line that grows from one line of text to two re-lays out its row, the row's parent, and so on up to the first ancestor with a fixed size. Every view whose frame changes is updated at the mount. In a long screen, a fixed size high in the tree stops the change from rippling further.
+
+</UnderTheHood>
+
 ### Text is the one thing Yoga can't measure
 
 Yoga knows boxes, not fonts. It can't tell how wide a string is or where it wraps. When it reaches a `<Text>` or `<TextInput>`, it asks the platform: "how big is this text if it can be at most 300 wide?" iOS and Android measure it with their own text engines and answer.
@@ -113,50 +121,33 @@ That correctness costs time. React renders and commits a second time before anyt
 
 The older `measure()` and `measureInWindow()` methods still work on refs.
 
-## How it fits with other pieces
-
-- **[Host Components](/docs/foundations/host-components)**: Yoga lays out shadow nodes. Views that only do layout are flattened away after layout, so their margins and padding still apply.
-- **[Threads](/docs/foundations/threads)**: layout runs during the commit, usually on the JavaScript thread. Only the mount runs on the main thread.
-- **[Fabric](/docs/new-architecture/fabric)**: the renderer that runs Yoga during the commit and makes synchronous layout reads possible.
-- **[Animations](/docs/rendering-and-state/animations)**: animating `width`, `height` or margins re-runs layout every frame. Animating `transform` and `opacity` doesn't.
-- **[Lists](/docs/rendering-and-state/lists)**: rows that must be measured cost layout work as they scroll in. Known row sizes skip it.
-- **[Platform Differences](/docs/native-ui/platform-differences)**: text measurement is where the same layout differs between iOS and Android.
-
 ## Common pitfalls
 
 ### A screen with nothing on it
 
 The screen renders, but it's blank, or a view has zero height. A child with `flex: 1` or `height: "100%"` only fills space its parent actually has. If the parent sizes itself from its content, there's nothing to fill: a percentage of an unknown size is ignored, and `flex: 1` grows into zero free space.
 
-Follow the chain up from the empty view. Each ancestor needs a size, usually `flex: 1`, back to the root view, which is the size of the window.
+Follow the chain up from the empty view. **Each ancestor needs a size, usually `flex: 1`, back to the root view**, which is the size of the window.
 
 ### Text runs off the screen in a row
 
-A label in a `flexDirection: "row"` container doesn't wrap, and its end disappears past the edge. Children don't shrink by default (`flexShrink: 0`), so the text takes all the width it wants. Give the text `flexShrink: 1`, or `flex: 1` if it should also take the free space.
+A label in a `flexDirection: "row"` container doesn't wrap, and its end disappears past the edge. Children don't shrink by default (`flexShrink: 0`), so the text takes all the width it wants. **Give the text `flexShrink: 1`**, or `flex: 1` if it should also take the free space.
 
 ### `flex: 1` inside a `ScrollView` does nothing
 
-A `ScrollView`'s content is as tall as what's in it, so there's no free space for `flex: 1` to fill. To make short content fill the screen and still scroll when it's long, style the content container instead: `contentContainerStyle={{ flexGrow: 1 }}`.
+A `ScrollView`'s content is as tall as what's in it, so there's no free space for `flex: 1` to fill. To make short content fill the screen and still scroll when it's long, **style the content container instead: `contentContainerStyle={{ flexGrow: 1 }}`.**
 
 ### Something jumps on the first frame
 
-A tooltip, popover or anything placed from a measured size appears in the wrong place for a frame, then moves. The size came from `onLayout`, which arrives after the screen can update. Measure in `useLayoutEffect` from the ref instead.
+A tooltip, popover or anything placed from a measured size appears in the wrong place for a frame, then moves. The size came from `onLayout`, which arrives after the screen can update. **Measure in `useLayoutEffect` from the ref instead.**
 
 ### Animating size stutters
 
-An animation of `width`, `height`, `top` or `margin` drops frames, especially while JavaScript is busy. Each frame re-runs layout for the view and everything it pushes around, and the native animation driver doesn't support layout props, so it has to run in JavaScript. Animate `transform` (`scale`, `translateX`, `translateY`) and `opacity` instead. They change how a view is drawn without moving anything else, so layout doesn't run.
+An animation of `width`, `height`, `top` or `margin` drops frames, especially while JavaScript is busy. Each frame re-runs layout for the view and everything it pushes around, and the native animation driver doesn't support layout props, so it has to run in JavaScript. **Animate `transform` (`scale`, `translateX`, `translateY`) and `opacity` instead.** They change how a view is drawn without moving anything else, so layout doesn't run.
 
 ### The same layout looks different on each platform
 
-A card fits on iOS but its title wraps on Android, or a fixed `height` cuts off text on one platform. Text is measured by each platform's own text engine, with its own fonts and line heights. Let text containers size themselves from their content, instead of giving them fixed heights tuned on one device.
-
-<UnderTheHood title="why a small change can move a lot">
-
-When a node's size changes, Yoga marks it and every ancestor dirty, because a parent's size can depend on its children. On the next commit, Yoga re-lays out each dirty node, and that can move the node's siblings and their children too.
-
-So a status line that grows from one line of text to two re-lays out its row, the row's parent, and so on up to the first ancestor with a fixed size. Every view whose frame changes is updated at the mount. In a long screen, a fixed size high in the tree stops the change from rippling further.
-
-</UnderTheHood>
+A card fits on iOS but its title wraps on Android, or a fixed `height` cuts off text on one platform. Text is measured by each platform's own text engine, with its own fonts and line heights. **Let text containers size themselves from their content**, instead of giving them fixed heights tuned on one device.
 
 <WhatThisReplaced>
 
@@ -164,12 +155,14 @@ The old architecture used Yoga too, but each platform kept its own shadow tree i
 
 </WhatThisReplaced>
 
-## Where to go next
+## Related
 
-- [Fabric](/docs/new-architecture/fabric): the commit in depth, including where layout runs.
-- [Animations](/docs/rendering-and-state/animations): what can animate without running layout.
-- [Platform Differences](/docs/native-ui/platform-differences): text and other places the platforms differ.
-- [Metro and the Bundle](/docs/foundations/metro-and-the-bundle): how your code gets onto the phone in the first place.
+<Cards>
+  <Card title="Fabric" href="/docs/new-architecture/fabric" description="The commit in depth, and what makes synchronous layout reads possible." />
+  <Card title="Animations" href="/docs/rendering-and-state/animations" description="What can animate without running layout every frame." />
+  <Card title="Lists" href="/docs/rendering-and-state/lists" description="Why rows that must be measured cost layout work as they scroll in." />
+  <Card title="Platform Differences" href="/docs/native-ui/platform-differences" description="Text measurement, and the other places the same layout differs." />
+</Cards>
 
 ## Sources
 

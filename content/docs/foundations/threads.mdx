@@ -17,7 +17,7 @@ Most of what feels fast or slow in an app comes down to which thread a piece of 
 
 </HelpsToKnow>
 
-## Why there is more than one thread
+## Why it exists
 
 A phone redraws the screen at least 60 times a second. That gives each frame about 16.7 ms, and on a 120 Hz screen about 8.3 ms. If the work for a frame isn't done in time, the frame is dropped, and you see a stutter.
 
@@ -25,7 +25,11 @@ iOS and Android only let one thread change views: the main thread. If your JavaS
 
 So React Native runs your JavaScript on its own thread. The main thread stays free to take touches and draw frames, and JavaScript gets a thread where it can take longer than one frame without freezing the screen. The two hand work to each other through queues.
 
-## The threads in your app
+## When you don't need this
+
+Most screens never push either thread hard, and you can build them without thinking about threads. Reach for this when something feels slow: a press that responds late, an animation that stutters, a list that flashes blank. The first question is always which thread is busy.
+
+## How it works
 
 <Diagram
   name="foundations/threads/who-runs-what"
@@ -89,7 +93,7 @@ Threads hand work to each other, so a busy thread doesn't only slow its own work
 
 A long JavaScript task, like parsing a large response or rendering a big screen, holds the thread until it finishes.
 
-- **Still works:** scrolling, native animations, and native screen transitions. They live on the main thread.
+- **Still works:** scrolling, native animations, native screen transitions, and gestures recognised on the main thread. They live there, not on the JavaScript thread.
 - **Waits:** taps, because `onPress` is JavaScript. Animations driven from JavaScript. Timers, which fire late. Network responses, whose callbacks queue up behind the task.
 
 The app looks alive but doesn't react. Users read that as "the button didn't work" and tap again. Lists can also show blank space, because the native list keeps scrolling while JavaScript can't render new rows fast enough.
@@ -109,6 +113,8 @@ Main thread work comes from native code: a native module doing slow work on the 
 
 A synchronous call ties two threads together. If JavaScript makes a synchronous native call that has to run on the main thread, the JavaScript thread waits for the main thread. A busy main thread then stalls your JavaScript too. [JSI](/docs/new-architecture/jsi) covers why synchronous calls need care.
 
+This is why native module APIs, like [TurboModules](/docs/new-architecture/turbomodules) and the [Expo Modules API](/docs/expo/expo-modules-api), split methods in two. Sync methods answer quickly on the JavaScript thread. Async methods run their work on another thread and return a Promise.
+
 ## How to see it
 
 React Native's Perf Monitor shows two frame rates, one per thread. Open the Dev Menu and choose "Show Perf Monitor".
@@ -117,16 +123,6 @@ React Native's Perf Monitor shows two frame rates, one per thread. Open the Dev 
 - **UI frame rate** drops when the main thread is busy.
 
 Which number drops tells you which thread to look at. Measure in a release build: JavaScript runs much slower in development mode. [Measuring Performance](/docs/shipping/measuring-performance) covers profiling in depth.
-
-## How it fits with other pieces
-
-- **[JSI](/docs/new-architecture/jsi)** runs a call on the thread that makes it, and the caller waits. That is why the thread a native call runs on matters.
-- **[TurboModules](/docs/new-architecture/turbomodules)** and the **[Expo Modules API](/docs/expo/expo-modules-api)** split methods into sync ones, which run on the JavaScript thread, and async ones, which run their work on another thread and return a Promise.
-- **[Animations](/docs/rendering-and-state/animations)** stay smooth while JavaScript is busy only if they run on the main thread. That is the reason for the native driver and Reanimated's worklets.
-- **[Gestures](/docs/rendering-and-state/gestures)** work the same way: gestures recognised on the main thread keep tracking the finger while JavaScript is busy.
-- **[Lists](/docs/rendering-and-state/lists)** render rows on the JavaScript thread while the native list scrolls on the main thread. When rendering falls behind, you see blank rows.
-- **[Layout](/docs/foundations/layout)** runs on the JavaScript thread, in the same step as commit. That is why `useLayoutEffect` can measure a view and update it before the user sees the first version.
-- **[Concurrent features](/docs/new-architecture/concurrent-features)**, like `startTransition`, let React pause a long render so urgent updates go first. The render still runs on the JavaScript thread.
 
 ## Common pitfalls
 
@@ -142,25 +138,21 @@ async function loadFeed() {
 }
 ```
 
-The network request runs elsewhere, but parsing and sorting a large response hold the JavaScript thread. Async helps only when the slow part is native work, like the request itself.
+The network request runs elsewhere, but parsing and sorting a large response hold the JavaScript thread. **Async helps only when the slow part is native work**, like the request itself.
 
 ### Heavy work in an event handler
 
 Work in `onPress` runs before React can render anything. If the handler sorts a large list or parses data before calling `setState`, the press feedback waits for it.
 
-Keep handlers short. Set state first so the screen can respond, then do the heavy work. The React Native docs suggest wrapping it in `requestAnimationFrame` so it starts after the next frame. For slow renders, `startTransition` marks the update as one that can wait.
+**Keep handlers short. Set state first so the screen can respond, then do the heavy work.** The React Native docs suggest wrapping it in `requestAnimationFrame` so it starts after the next frame. For slow renders, `startTransition` marks the update as one that can wait.
 
 ### Measuring in development mode
 
-Development builds run extra checks and don't use the optimised bytecode, so JavaScript runs much slower. A screen that drops frames in development can be smooth in release. Profile release builds before you change code.
+Development builds run extra checks and don't use the optimised bytecode, so JavaScript runs much slower. A screen that drops frames in development can be smooth in release. **Profile release builds before you change code.**
 
 ### Changing views from a background thread
 
-Native code that touches a view from a background thread breaks the main thread rule. On Android, it throws a `CalledFromWrongThreadException`. On iOS, UIKit doesn't always crash, but it can glitch or crash later, and Xcode's Main Thread Checker flags it. Native modules must queue view changes onto the main thread.
-
-## When you don't need this
-
-Most screens never push either thread hard, and you can build them without thinking about threads. Reach for this when something feels slow: a press that responds late, an animation that stutters, a list that flashes blank. The first question is always which thread is busy.
+Native code that touches a view from a background thread breaks the main thread rule. On Android, it throws a `CalledFromWrongThreadException`. On iOS, UIKit doesn't always crash, but it can glitch or crash later, and Xcode's Main Thread Checker flags it. **Native modules must queue view changes onto the main thread.**
 
 <WhatThisReplaced>
 
@@ -168,13 +160,14 @@ The old architecture had a third thread just for layout, the shadow thread. Your
 
 </WhatThisReplaced>
 
-## Where to go next
+## Related
 
-- [The Life of a Tap](/docs/foundations): one tap moving between the main thread and the JavaScript thread.
-- [JSI](/docs/new-architecture/jsi): synchronous calls, and why they can block.
-- [Animations](/docs/rendering-and-state/animations): keeping motion on the main thread.
-- [What a Render Costs](/docs/rendering-and-state/render-cost): how much time render takes on the JavaScript thread.
-- [Measuring Performance](/docs/shipping/measuring-performance): finding which thread is busy.
+<Cards>
+  <Card title="JSI" href="/docs/new-architecture/jsi" description="Why a synchronous native call ties two threads together." />
+  <Card title="Animations" href="/docs/rendering-and-state/animations" description="Why only animations on the main thread stay smooth while JavaScript is busy." />
+  <Card title="Lists" href="/docs/rendering-and-state/lists" description="Why rows go blank when rendering falls behind the native scroll." />
+  <Card title="Measuring Performance" href="/docs/shipping/measuring-performance" description="Finding which thread is busy, and with what." />
+</Cards>
 
 ## Sources
 

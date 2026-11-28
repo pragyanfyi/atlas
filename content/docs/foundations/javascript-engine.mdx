@@ -17,7 +17,9 @@ Hermes runs all your JavaScript, on the JavaScript thread. Every event handler, 
 
 </HelpsToKnow>
 
-## What an engine does
+## Why it exists
+
+### What an engine does
 
 Your JavaScript starts as text. Before any of it can run, an engine has to do four jobs:
 
@@ -28,7 +30,7 @@ Your JavaScript starts as text. Before any of it can run, an engine has to do fo
 
 The first two jobs are pure overhead. The user sees nothing until they're done. In a large app, parsing and compiling the whole bundle can take a noticeable part of startup.
 
-## Why React Native has its own engine
+### Why React Native has its own engine
 
 Browser engines, like V8 in Chrome, are built for peak speed. They watch which code runs often and compile it to machine code while the app runs. That is called just-in-time (JIT) compilation. It makes long-running code fast, but it costs startup time and memory, and phones, especially low-end Android phones, have little of both.
 
@@ -41,6 +43,10 @@ Hermes makes the opposite trade. It is built for:
 - **Small apps.** The engine itself adds little to the download.
 
 The cost is peak speed. Hermes interprets bytecode instead of compiling hot code to machine code, so a long, CPU-heavy loop can run slower than it would in a browser. For most apps, startup and memory matter more.
+
+## When you don't need this
+
+Most apps never touch the engine. Hermes is on by default, the build compiles bytecode for you, and nothing in your code depends on it. Come back to this when startup feels slow, when a library fails with a missing feature, or when your release build and development build behave differently.
 
 ## How it works
 
@@ -136,26 +142,17 @@ const isHermes = () => !!global.HermesInternal;
 HermesInternal?.getRuntimeProperties?.()["OSS Release Version"];
 ```
 
-## How it fits with other pieces
-
-- **[Threads](/docs/foundations/threads):** Hermes runs on the JavaScript thread, one task at a time. Its garbage collector does most of its work on a background thread, alongside your code.
-- **[JSI](/docs/new-architecture/jsi)** is how native code calls into Hermes, and how your JavaScript calls native code.
-- **[Metro and the Bundle](/docs/foundations/metro-and-the-bundle)** produces the single JavaScript file the Hermes compiler turns into bytecode.
-- **[EAS Update](/docs/expo/eas-update)** ships new JavaScript to installed apps. In a release build the update is bytecode, so it has to match the Hermes version in the app.
-- **[App Startup](/docs/shipping/app-startup):** loading bytecode is one step of launch. Native setup and your first render are others.
-- **[Debugging](/docs/shipping/debugging):** React Native DevTools connects straight to Hermes on the device or simulator.
-
 ## Common pitfalls
 
 ### Measuring in development mode
 
-In development, Hermes compiles your code on the phone, and React adds extra checks. Your code can run several times slower than in release. A screen that feels slow in development may be fine for users. Profile a release build before you change code.
+In development, Hermes compiles your code on the phone, and React adds extra checks. Your code can run several times slower than in release. A screen that feels slow in development may be fine for users. **Profile a release build before you change code.**
 
 ### Assuming every JavaScript feature exists
 
 Hermes doesn't follow browsers feature for feature. It leaves out a few rarely used parts of the language on purpose, like `with` statements and `eval` that reads local variables. New standard APIs can also arrive later than in browsers, and support for `Intl`, the formatting and language APIs, has varied between versions and platforms.
 
-If a library depends on a newer API, check it in a release build on both platforms, and add a polyfill where it's missing.
+If a library depends on a newer API, **check it in a release build on both platforms, and add a polyfill where it's missing.**
 
 ### Code that reads its own source
 
@@ -169,17 +166,13 @@ function add(a, b) {
 add.toString(); // "function add(a0, a1) { [bytecode] }"
 ```
 
-Libraries that parse function source, for example to read argument names, break under Hermes. Few modern libraries do this, but older ones sometimes do.
+Libraries that parse function source, for example to read argument names, break under Hermes. Few modern libraries do this, but older ones sometimes do. **Look for a maintained alternative.**
 
 ### Bytecode built for a different Hermes
 
 Bytecode is tied to the version of Hermes that produced it. When the bytecode format changes, Hermes can't run bytecode from an older compiler. Normally this never shows, because your build compiles bytecode with the same Hermes it ships.
 
-It does show when JavaScript is delivered separately from the app, as with over-the-air updates. An update compiled for a newer React Native can fail to load in an app built with an older one. That is why EAS Update ties every update to a runtime version, and only sends it to app builds with the same one.
-
-## When you don't need this
-
-Most apps never touch the engine. Hermes is on by default, the build compiles bytecode for you, and nothing in your code depends on it. Come back to this when startup feels slow, when a library fails with a missing feature, or when your release build and development build behave differently.
+It does show when JavaScript is delivered separately from the app, as with over-the-air updates. An update compiled for a newer React Native can fail to load in an app built with an older one. **Tie every update to a runtime version**, as EAS Update does, so it only reaches app builds with the same one.
 
 <WhatThisReplaced>
 
@@ -189,12 +182,14 @@ Debugging used to run on a different engine too. "Debug JS Remotely" ran your co
 
 </WhatThisReplaced>
 
-## Where to go next
+## Related
 
-- [Threads](/docs/foundations/threads): the thread Hermes runs on, and what blocks it.
-- [JSI](/docs/new-architecture/jsi): how native code and Hermes call each other.
-- [Metro and the Bundle](/docs/foundations/metro-and-the-bundle): the step before the Hermes compiler.
-- [App Startup](/docs/shipping/app-startup): everything that runs between a tap on the icon and the first screen.
+<Cards>
+  <Card title="JSI" href="/docs/new-architecture/jsi" description="How native code and Hermes call each other." />
+  <Card title="App Startup" href="/docs/shipping/app-startup" description="Everything between a tap on the icon and the first screen, bytecode loading included." />
+  <Card title="EAS Update" href="/docs/expo/eas-update" description="Why an update's bytecode has to match the Hermes inside the app." />
+  <Card title="Debugging" href="/docs/shipping/debugging" description="React Native DevTools, connected straight to Hermes on the device." />
+</Cards>
 
 ## Sources
 

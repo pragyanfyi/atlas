@@ -56,7 +56,7 @@ Inside, it has two halves.
 - **Platform code**: the native views themselves, and the native modules your libraries add, written in Swift, Objective-C, Kotlin or Java.
 - **The app shell**: the iOS and Android projects that hold the app's name, icon, permissions and settings. [Native Code in Your App](/docs/foundations/native-code) covers them.
 
-The split matters when you ship. An over-the-air update, like [EAS Update](/docs/expo/eas-update), can replace the JavaScript bundle and its images, and users get the change on their next launch. It can't change anything in the native binary. A new native library, a new permission, or a React Native upgrade all need a new build through the store.
+The two halves ship differently. An over-the-air update, like [EAS Update](/docs/expo/eas-update), can replace the bundle, but anything in the native binary needs a new store build. [Native Code in Your App](/docs/foundations/native-code) covers what counts as native, and why.
 
 ### React, with a different renderer
 
@@ -127,28 +127,17 @@ For larger differences, split a file in two: `Button.ios.tsx` and `Button.androi
 
 [Platform Differences](/docs/native-ui/platform-differences) covers which differences to keep and which to hide.
 
-## How it fits with other pieces
-
-- **[Threads](/docs/foundations/threads)**: your JavaScript runs on its own thread, and only the main thread may change native views.
-- **[The JavaScript Engine](/docs/foundations/javascript-engine)**: Hermes runs the bundle, from bytecode compiled at build time.
-- **[Host Components](/docs/foundations/host-components)**: how each component maps to a native view.
-- **[Layout](/docs/foundations/layout)**: how flexbox styles become sizes and positions.
-- **[Metro and the Bundle](/docs/foundations/metro-and-the-bundle)**: how your files become the JavaScript bundle.
-- **[Native Code in Your App](/docs/foundations/native-code)**: the iOS and Android projects in the native half.
-- **[JSI](/docs/new-architecture/jsi)** and **[Fabric](/docs/new-architecture/fabric)**: how JavaScript reaches native code, and how renders become native views.
-- **[Expo](/docs/expo)**: the framework React Native recommends for building apps, including the tools that build the native half for you.
-
 ## Common pitfalls
 
 ### Thinking it compiles to native code
 
 React Native doesn't turn your JavaScript into Swift or Kotlin. The views are native, but your logic runs as JavaScript, in Hermes, while the app runs. Hermes compiles it to bytecode at build time, which is a format for the engine, not for the CPU.
 
-So JavaScript performance still matters. A slow function in a render is slow on the phone, the same as anywhere else.
+So **JavaScript performance still matters.** A slow function in a render is slow on the phone, the same as anywhere else.
 
 ### Expecting web APIs
 
-Code written for the browser often assumes `document`, `window.localStorage`, CSS files or CSS grid. None of them exist in React Native. Before adding a library, check that it supports React Native. Many web libraries render DOM elements and won't work.
+Code written for the browser often assumes `document`, `window.localStorage`, CSS files or CSS grid. None of them exist in React Native. **Before adding a library, check that it supports React Native.** Many web libraries render DOM elements and won't work.
 
 ### Text outside `<Text>`
 
@@ -160,15 +149,15 @@ A string directly inside a `<View>` throws an error: "Text strings must be rende
 </View>
 ```
 
-When `items.length` is `0`, the expression evaluates to `0`, and React Native tries to render it as text inside the `<View>`. Use a real boolean, like `items.length > 0`, or a ternary.
+When `items.length` is `0`, the expression evaluates to `0`, and React Native tries to render it as text inside the `<View>`. **Use a real boolean, like `items.length > 0`, or a ternary.**
 
 ### Expecting identical pixels on both platforms
 
-Real native views mean two sets of views. Test both platforms, and don't fight the differences users expect, like the platform's own switch or back gesture.
+Real native views mean two sets of views. **Test both platforms**, and don't fight the differences users expect, like the platform's own switch or back gesture.
 
 ### Reloading after adding a native library
 
-A reload swaps the JavaScript bundle. It doesn't rebuild the native binary. A library with native code needs a new development build before it works, or the app fails with an error that a native module can't be found. [Expo Go and Development Builds](/docs/expo/expo-go-and-development-builds) covers when you need one.
+A reload swaps the JavaScript bundle. It doesn't rebuild the native binary, so a library with native code fails with an error that a native module can't be found. **Rebuild the app.** [Native Code in Your App](/docs/foundations/native-code#could-not-be-found-after-installing-a-library) covers this error.
 
 <WhatThisReplaced>
 
@@ -176,13 +165,14 @@ The idea hasn't changed since React Native was released in 2015: JavaScript desc
 
 </WhatThisReplaced>
 
-## Where to go next
+## Related
 
-- [The Life of a Tap](/docs/foundations): one tap through the whole stack.
-- [Threads](/docs/foundations/threads): which thread runs what, and what blocks what.
-- [Host Components](/docs/foundations/host-components): what a `<View>` turns into.
-- [Native Code in Your App](/docs/foundations/native-code): the native half of your app.
-- [Expo](/docs/expo): the default way to build a React Native app.
+<Cards>
+  <Card title="Native Code in Your App" href="/docs/foundations/native-code" description="The native half of your app, and which changes need a new build." />
+  <Card title="Metro and the Bundle" href="/docs/foundations/metro-and-the-bundle" description="How your files become the JavaScript half." />
+  <Card title="Platform Differences" href="/docs/native-ui/platform-differences" description="Which differences to keep, and which to hide." />
+  <Card title="Expo" href="/docs/expo" description="The framework React Native recommends, including tools that build the native half for you." />
+</Cards>
 
 ## Sources
 

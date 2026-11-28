@@ -25,6 +25,10 @@ Something has to bridge that gap, and it has to do it twice, for two different n
 
 Metro does both. It also knows things a web bundler doesn't need to: that `Button.ios.tsx` is for iOS only, and that an image you `require` has to end up in the native app.
 
+## When you don't need this
+
+Most of the time, Metro is invisible. Expo and the React Native template configure it, and you only meet it as the server you start in the morning. Come back to this page when the app can't reach Metro, when a module won't resolve, when a crash report shows only minified names, or when release behaves differently from development.
+
 ## How it works
 
 ### Resolve, transform, serialize
@@ -55,6 +59,14 @@ __r(0); // run the entry module
 ```
 
 `__d` only defines a module. Its code runs the first time something requires it. So the bundle holds all your code, but a module that's never required never runs. React Native's default Metro config also turns on **inline requires**, which moves each `require` from the top of a file to where the value is first used. A screen's dependencies then load when the screen renders, not when the app starts.
+
+<UnderTheHood title="why import order can change with inline requires">
+
+Inline requires move each `require` to its first use. A module that runs side effects when it loads, like one that sets up a global, now runs when its value is first read, not when the file that imports it loads.
+
+Usually this only makes startup faster. It breaks when code depends on a side effect without using the module's value: `import "./setup"` for a polyfill works, since a bare import isn't moved, but a module that's imported for a value and also patches a global may run later than you expect. Keep setup code in bare imports at the top of your entry file.
+
+</UnderTheHood>
 
 ### In development: a server on your computer
 
@@ -117,62 +129,44 @@ A source map is a file Metro writes next to the bundle that maps each position b
 
 Android writes source maps by default. iOS doesn't, until you set `SOURCEMAP_FILE` in the bundle build phase. A map only works for the exact build it came from, so keep or upload one per release.
 
-## How it fits with other pieces
-
-- **[What React Native Is](/docs/foundations/what-is-react-native)**: the bundle is the half of the app Metro builds. The native binary is built by Xcode and Gradle.
-- **[The JavaScript Engine](/docs/foundations/javascript-engine)**: the Hermes compiler takes Metro's release bundle and turns it into bytecode.
-- **[EAS Update](/docs/expo/eas-update)**: ships a new bundle to installed apps without a store build.
-- **[Expo Go and Development Builds](/docs/expo/expo-go-and-development-builds)**: the apps that download a development bundle from Metro.
-- **[App Startup](/docs/shipping/app-startup)**: loading the bundle and running its first modules is part of every launch.
-- **[Debugging](/docs/shipping/debugging)**: the debugger reads Metro's source maps to show your original code.
-
 ## Common pitfalls
 
 ### The app can't load the bundle
 
-A development build opens to a red screen: "Unable to load script" on Android, "No bundle URL present" on iOS, or a message that it can't connect to the development server. The phone can't reach Metro. Check that Metro is running, that the phone and computer are on the same network, and, for an Android phone on USB, that `adb reverse tcp:8081 tcp:8081` has been run since you plugged it in. Company and public Wi-Fi often block devices from reaching each other.
+A development build opens to a red screen: "Unable to load script" on Android, "No bundle URL present" on iOS, or a message that it can't connect to the development server. The phone can't reach Metro. **Check that Metro is running**, that the phone and computer are on the same network, and, for an Android phone on USB, that `adb reverse tcp:8081 tcp:8081` has been run since you plugged it in. Company and public Wi-Fi often block devices from reaching each other.
 
 ### A change to config does nothing
 
-You edit `babel.config.js`, the Metro config, or an environment variable your Babel config reads, and the app behaves as before. Metro caches transformed files and doesn't always know your change affects them. Restart with the cache cleared: `npx expo start --clear`, or `npx react-native start --reset-cache`.
+You edit `babel.config.js`, the Metro config, or an environment variable your Babel config reads, and the app behaves as before. Metro caches transformed files and doesn't always know your change affects them. **Restart with the cache cleared:** `npx expo start --clear`, or `npx react-native start --reset-cache`.
 
 ### Fast Refresh loses state, or reloads everything
 
-Saving a file resets a form, or reloads the whole app. The file probably exports something that isn't a component, like a constant or a hook, next to its components. Or it's imported by code outside the React tree, such as a store set up at startup. Move components into files that export only components.
+Saving a file resets a form, or reloads the whole app. The file probably exports something that isn't a component, like a constant or a hook, next to its components. Or it's imported by code outside the React tree, such as a store set up at startup. **Move components into files that export only components.**
 
 ### "Unable to resolve module"
 
 The bundle fails with a module Metro can't find. Three common causes:
 
-- **A dynamic path**, like `require("./icons/" + name)`. Use a map of static requires instead, one per file.
-- **A Node.js package.** Modules like `fs`, `path` or `crypto` exist in Node, not in Hermes. A library that imports them is built for Node, not React Native.
-- **A new package Metro hasn't seen.** After installing, restart Metro, clearing the cache if needed.
+- **A dynamic path**, like `require("./icons/" + name)`. **Use a map of static requires instead**, one per file.
+- **A Node.js package.** Modules like `fs`, `path` or `crypto` exist in Node, not in Hermes. A library that imports them is built for Node. **Use one built for React Native instead.**
+- **A new package Metro hasn't seen.** After installing, **restart Metro**, clearing the cache if needed.
 
 ### Type errors in a working app
 
-The app runs with a TypeScript error in it. Metro removes types without checking them. Run `tsc --noEmit` in your editor or in CI to catch them.
+The app runs with a TypeScript error in it. Metro removes types without checking them. **Run `tsc --noEmit`** in your editor or in CI to catch them.
 
 ### It works in development, but breaks in release
 
-Something works in development, then fails in a release build. Release is a different bundle: `__DEV__` is `false`, the code is minified, and it runs as bytecode. Code that relies on function or class names breaks when minification shortens them. A value only set on your machine, like a local environment variable, is missing from a build made somewhere else. Build and test a release version before you ship.
+Something works in development, then fails in a release build. Release is a different bundle: `__DEV__` is `false`, the code is minified, and it runs as bytecode. Code that relies on function or class names breaks when minification shortens them. A value only set on your machine, like a local environment variable, is missing from a build made somewhere else. **Build and test a release version before you ship.**
 
-<UnderTheHood title="why import order can change with inline requires">
+## Related
 
-Inline requires move each `require` to its first use. A module that runs side effects when it loads, like one that sets up a global, now runs when its value is first read, not when the file that imports it loads.
-
-Usually this only makes startup faster. It breaks when code depends on a side effect without using the module's value: `import "./setup"` for a polyfill works, since a bare import isn't moved, but a module that's imported for a value and also patches a global may run later than you expect. Keep setup code in bare imports at the top of your entry file.
-
-</UnderTheHood>
-
-## When you can ignore this
-
-Most of the time, Metro is invisible. Expo and the React Native template configure it, and you only meet it as the server you start in the morning. Come back to this page when the app can't reach Metro, when a module won't resolve, when a crash report shows only minified names, or when release behaves differently from development.
-
-## Where to go next
-
-- [The JavaScript Engine](/docs/foundations/javascript-engine): what happens to the bundle after Metro.
-- [Native Code in Your App](/docs/foundations/native-code): the other half of the app, the iOS and Android projects.
-- [EAS Update](/docs/expo/eas-update): replacing the bundle in apps that are already installed.
+<Cards>
+  <Card title="The JavaScript Engine" href="/docs/foundations/javascript-engine" description="What Hermes does with the bundle once it's on the phone." />
+  <Card title="EAS Update" href="/docs/expo/eas-update" description="Replacing the bundle in apps that are already installed." />
+  <Card title="Expo Go and Development Builds" href="/docs/expo/expo-go-and-development-builds" description="The apps that download a development bundle from Metro." />
+  <Card title="Debugging" href="/docs/shipping/debugging" description="How the debugger uses Metro's source maps to show your original code." />
+</Cards>
 
 ## Sources
 
