@@ -2,3 +2,151 @@
 title: "The Bridge"
 description: "How JavaScript and native talked, and why asynchronous JSON batching became the bottleneck."
 ---
+
+The bridge was how JavaScript and native code talked in the original React Native architecture. Neither side could call the other directly. Each call was written down as a message, added to a queue, and sent across in a batch, and any answer came back later as another message.
+
+The New Architecture replaced the bridge with [JSI](/docs/new-architecture/jsi), and since React Native 0.82 the bridge no longer runs. It still explains a lot of old advice, old libraries and old bugs.
+
+<Rule>On the bridge, every call between JavaScript and native code became a copied message in a queue, so nothing ever got an answer right away.</Rule>
+
+<HelpsToKnow>
+
+- [Threads](/docs/foundations/threads): the JavaScript thread and the main thread each run one thing at a time.
+- [Native Code in Your App](/docs/foundations/native-code): what a native module is and where its code lives.
+- [JSI](/docs/new-architecture/jsi): what replaced the bridge, for comparison.
+
+</HelpsToKnow>
+
+## Why it exists
+
+When React Native launched in 2015, JavaScript ran in its own engine on its own thread, apart from the native app. The simplest safe way to connect two worlds like that is to let them exchange messages and share nothing.
+
+That choice had real benefits:
+
+- **Neither side could block the other.** The main thread never waited for JavaScript, so a slow script couldn't freeze native scrolling outright.
+- **Threads stayed simple.** JavaScript never touched a native object, and native code never touched a JavaScript value, so neither side had to worry about the other's threads.
+- **JavaScript could run anywhere.** Since only messages crossed, the JavaScript didn't even have to run on the phone. Remote debugging ran your code in Chrome on your computer and sent the messages over a WebSocket.
+
+The cost was that every crossing was asynchronous and every value was copied. That was fine for a button press. It wasn't fine for scrolling, animation, or large data.
+
+## When you don't need this
+
+If your app is on React Native 0.82 or later and its libraries are up to date, the bridge isn't in it. Read this page when you meet code or advice from the bridge years, when an old library behaves oddly, or when you want to know why the New Architecture looks the way it does.
+
+## How it works
+
+The bridge had a JavaScript side, a native side, and a queue between them. On the JavaScript side, the module that held the queue was called `BatchedBridge`, which describes the design well.
+
+### A call from JavaScript
+
+Native modules were registered at startup, and each module and method got a number. JavaScript saw them on the `NativeModules` object:
+
+```ts title="Calling a native module on the bridge"
+import { NativeModules } from "react-native";
+
+NativeModules.ToastModule.show("Hi", 2000); // returns nothing, right away
+```
+
+The call didn't run anything native. It added three entries to the queue: the module number, the method number, and the arguments. Then JavaScript moved on.
+
+The queue went across in one batch, either when native code next called into JavaScript, or when at least 5 ms had passed since the last batch. The native side turned the batch back into native values, looked up each module and method by number, and ran them on the native modules thread. [Legacy Native Modules](/docs/history/legacy-native-modules) covers how modules were registered.
+
+<Diagram
+  name="history/the-bridge/one-call"
+  alt="Three swimlanes: JavaScript thread, the bridge, and native modules thread. On the JavaScript thread, ToastModule.show('Hi') is queued as numbers: module 7, method 2, ['Hi']. An arrow goes down to the bridge, where the whole batch is copied as JSON-like data, then down to the native modules thread: find module 7, run method 2, then send the result back as a new message. Arrows go up through result copied back on the bridge to callback runs, later, on the JavaScript thread. Caption: the batch went across when native next called into JavaScript, or after 5 ms, and the caller never waited for the answer."
+/>
+
+### Answers came back as callbacks
+
+A bridge method couldn't return a value. To get an answer, JavaScript passed a callback, and the callback crossed as a number too. When native code finished, it sent a message back that said "call callback 12 with these arguments".
+
+Promises worked the same way underneath. A method that returned a Promise really sent two callback numbers, one to resolve and one to reject. Each callback could be called only once.
+
+### Calls from native code
+
+Native code reached JavaScript the same way: a message naming a JavaScript module, a function and arguments. Taps, scroll events and timers all arrived like this. When JavaScript finished handling one, it handed back whatever calls it had queued in the meantime, so most batches rode back on those replies.
+
+<UnderTheHood title="watching the bridge">
+
+In development, the JavaScript side could log every message:
+
+```ts title="Logging bridge traffic"
+import MessageQueue from "react-native/Libraries/BatchedBridge/MessageQueue";
+
+MessageQueue.spy(true); // logs every JS->N and N->JS message
+```
+
+On a busy screen this printed hundreds of messages a second, which is a good picture of what the bridge was doing. It only works on apps still running the old architecture.
+
+</UnderTheHood>
+
+## What could cross
+
+Only data that could be copied could cross: strings, numbers, booleans, arrays, plain objects, and callbacks as numbers. In development, React Native checked each argument and threw "is not usable as a native method argument" for anything else.
+
+So a native module could never hand JavaScript a live native object, like an open database or a camera frame. It could only send a copy of some data. To work with a native object, JavaScript kept an id and passed it back on each call, and native code kept a table to look it up.
+
+## Where it got slow
+
+The bridge had three costs, and they added up on busy screens.
+
+- **Copying.** Every argument was serialized on one side and parsed on the other. Large data, or many small messages, cost real time on both threads.
+- **No answers in the same line.** JavaScript couldn't ask native code a question and use the answer straight away. Measuring a view meant asking, waiting for a callback, and rendering again, so a tooltip placed by measuring its anchor could appear in the wrong place for a frame.
+- **Waiting in line.** Neither thread waited for the other, but each message waited for the thread on the far side to be free. While JavaScript was busy for 200 ms, scroll events sat in the queue, and the screen's response came late.
+
+<Diagram
+  name="history/the-bridge/waiting-in-line"
+  alt="Three swimlanes: main thread, the bridge, and JavaScript thread. Five scroll events on the main thread flow down into a red box on the bridge: scroll events wait in the queue. On the JavaScript thread, a red box says busy: rendering a list for 200 ms. Only after it does an arrow reach onScroll runs at last, which sends updates copied back across the bridge to a red box on the main thread: the screen moves, frames late. Caption: neither thread waited for the other, but each message waited for the thread on the far side to be free, so a busy JavaScript thread meant late frames."
+/>
+
+Many familiar APIs were built to work around these costs:
+
+- **`scrollEventThrottle`** on a `ScrollView` limited how often scroll events crossed the bridge.
+- **Animated's native driver** (`useNativeDriver: true`) sent an animation's description across once, so it could run on the main thread without a message per frame.
+- **Synchronous methods** existed as an escape hatch (`RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD` on iOS, `isBlockingSynchronousMethod` on Android). React Native's own header warned against them, and they didn't work with remote debugging.
+
+[Why It Was Rebuilt](/docs/history/why-it-was-rebuilt) covers how these limits led to a new architecture.
+
+## What replaced it
+
+[JSI](/docs/new-architecture/jsi) replaced the bridge. A JSI call is a direct function call: it runs right away, values don't have to be copied, and JavaScript can hold a reference to a native object.
+
+The rest of the New Architecture is built on that: [TurboModules](/docs/new-architecture/turbomodules) replaced bridge modules, and [Fabric](/docs/new-architecture/fabric) replaced the [Paper renderer](/docs/history/paper-renderer). The New Architecture became the default in React Native 0.76, and since 0.82 it's the only one: the setting to turn it off is ignored. [Bridgeless mode](/docs/new-architecture/bridgeless) covers what's left now that the bridge never starts, and the [interop layers](/docs/new-architecture/interop-layers) let most old modules keep working without it.
+
+## Common pitfalls
+
+### Old performance advice doesn't match what you see
+
+Articles from the bridge years say to keep "bridge traffic" low, batch your native calls, and avoid sending large data. On the New Architecture, most of that no longer applies, and the new risk is the opposite: a slow synchronous call that holds the JavaScript thread. [JSI](/docs/new-architecture/jsi) covers it.
+
+**Check which architecture an article was written for. Anything before React Native 0.76 likely assumes the bridge.**
+
+### An old library works, but behaves oddly
+
+A library written for the bridge can still run through the interop layer. It usually works, but it keeps the bridge's habits, like answers through callbacks, and some edge cases differ from a native New Architecture module.
+
+**Update the library, or pick one that lists New Architecture support.** [Interop Layers](/docs/new-architecture/interop-layers) covers what the layer can and can't do.
+
+### The Chrome debugger option is gone
+
+Remote debugging in Chrome only worked because everything crossed the bridge as messages. It couldn't work with JSI, so it was deprecated in React Native 0.73 and removed in 0.79.
+
+**Use React Native DevTools, which debugs the JavaScript where it runs, on the device.** [Debugging](/docs/shipping/debugging) covers it.
+
+## Related
+
+<Cards>
+  <Card title="JSI" href="/docs/new-architecture/jsi" description="The direct, synchronous calls that replaced the bridge." />
+  <Card title="Bridgeless Mode" href="/docs/new-architecture/bridgeless" description="What changed once the bridge stopped starting at all." />
+  <Card title="Threads" href="/docs/foundations/threads" description="Why a busy thread delays everything queued behind it." />
+  <Card title="Why It Was Rebuilt" href="/docs/history/why-it-was-rebuilt" description="The limits that forced a new architecture." />
+</Cards>
+
+## Sources
+
+- [MessageQueue.js](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/Libraries/BatchedBridge/MessageQueue.js), React Native source (0.72)
+- [RCTBridgeModule.h](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/React/Base/RCTBridgeModule.h), React Native source (0.72)
+- [The New Architecture is here](https://reactnative.dev/blog/2024/10/23/the-new-architecture-is-here), React Native blog
+- [React Native 0.82](https://reactnative.dev/blog/2025/10/08/react-native-0.82), React Native blog
+- [0.73: Debugging improvements](https://reactnative.dev/blog/2023/12/06/0.73-debugging-improvements-stable-symlinks), React Native blog
+- [React Native 0.79](https://reactnative.dev/blog/2025/04/08/react-native-0.79), React Native blog
