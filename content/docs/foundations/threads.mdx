@@ -122,7 +122,7 @@ React Native's Perf Monitor shows two frame rates, one per thread. Open the Dev 
 - **JS frame rate** drops when the JavaScript thread is busy.
 - **UI frame rate** drops when the main thread is busy.
 
-Which number drops tells you which thread to look at. Measure in a release build: JavaScript runs much slower in development mode. [Measuring Performance](/docs/shipping/measuring-performance) covers profiling in depth.
+Which number drops tells you which thread to look at. Measure in a release build, because JavaScript runs much slower in development. [Development and Release Builds](/docs/foundations/development-and-release-builds) covers why. [Measuring Performance](/docs/shipping/measuring-performance) covers profiling in depth.
 
 ## Common pitfalls
 
@@ -145,10 +145,6 @@ The network request runs elsewhere, but parsing and sorting a large response hol
 Work in `onPress` runs before React can render anything. If the handler sorts a large list or parses data before calling `setState`, the press feedback waits for it.
 
 **Keep handlers short. Set state first so the screen can respond, then do the heavy work.** The React Native docs suggest wrapping it in `requestAnimationFrame` so it starts after the next frame. For slow renders, `startTransition` marks the update as one that can wait.
-
-### Measuring in development mode
-
-Development builds run extra checks and don't use the optimised bytecode, so JavaScript runs much slower. A screen that drops frames in development can be smooth in release. **Profile release builds before you change code.**
 
 ### Changing views from a background thread
 

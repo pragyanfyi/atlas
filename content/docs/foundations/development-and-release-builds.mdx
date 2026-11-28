@@ -1,0 +1,176 @@
+---
+title: "Development and Release Builds"
+description: "What changes between the build you work in and the build your users run."
+---
+
+Every React Native app can be built two ways. A development build is made for you: it loads your JavaScript from Metro, shows errors on screen, and updates when you save. A release build is made for your users: its JavaScript is minified, compiled to bytecode and packed inside the app, and the developer tools are gone.
+
+Both come from the same source code, but they don't run the same code.
+
+<Rule>Your users run a release build, so judge speed and behaviour only in one.</Rule>
+
+<HelpsToKnow>
+
+- [Metro and the Bundle](/docs/foundations/metro-and-the-bundle): how the bundle is served in development and packed in release.
+- [The JavaScript Engine](/docs/foundations/javascript-engine): why Hermes bytecode starts faster than source.
+- [Native Code in Your App](/docs/foundations/native-code): the native binary each build is compiled into.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Working on an app and shipping one want opposite things.
+
+- **While you work**, you want a change on screen a second after you save, a clear message when something breaks, and warnings about mistakes before users find them.
+- **For users**, you want fast startup, a small app, no dependence on your computer, and nothing extra running.
+
+One build can't do both, so there are two. Each platform already has this split: Xcode builds a Debug or a Release configuration, and Gradle a debug or a release build type. React Native hooks into both, and changes what your JavaScript looks like in each.
+
+## When you don't need this
+
+Day to day, you work in a development build and never think about it. Come back to this page when something feels slow and you're deciding whether to fix it, before you ship, or when a bug shows up in only one of the two builds.
+
+## How it works
+
+<Diagram
+  name="foundations/development-and-release-builds/what-changes"
+  alt="Two columns, development build and release build, compared row by row. JavaScript: plain source served by Metro on your computer, against minified Hermes bytecode packed inside the app, both orange. __DEV__: true, so warnings and extra checks run, against false, so development-only code is removed. Tools: Dev Menu, LogBox, Fast Refresh and DevTools, against no developer tools, dashed. An uncaught error: a red error screen while the app keeps running, against a red box, the app crashes. Speed: a red box, much slower, don't measure here, against a green box, what users get, measure here. Caption: users only ever run the release build."
+/>
+
+### What changes
+
+| | Development build | Release build |
+| --- | --- | --- |
+| JavaScript comes from | Metro, on your computer | A bundle packed inside the app |
+| JavaScript is | Plain source, compiled on the phone as it runs | Minified, and compiled to Hermes bytecode at build time |
+| `__DEV__` | `true` | `false` |
+| Developer tools | Dev Menu, LogBox, Fast Refresh, React Native DevTools | None |
+| An uncaught error | A red error screen, and the app keeps running | The app crashes |
+| Plain `http://` on Android | Allowed | Blocked |
+
+[Metro and the Bundle](/docs/foundations/metro-and-the-bundle#in-development-a-server-on-your-computer) covers how each bundle is built and delivered. The rest of this page covers what the differences mean for you.
+
+### `__DEV__`
+
+`__DEV__` is a global that is `true` in a development bundle and `false` in a release one. React, React Native and many libraries check it to decide whether to run their warnings and extra checks: missing `key` props, invalid style values, hooks called in a different order between renders.
+
+You can use it too:
+
+```ts title="Development-only code"
+if (__DEV__) {
+  console.log("render", props);
+}
+```
+
+In a release build, `__DEV__` is replaced with `false` while bundling, and the minifier removes the whole block. Code inside it costs nothing in release, and doesn't exist there at all.
+
+### Why development is slower
+
+A development build does more work for every line of your code:
+
+- **Checks.** React and React Native run their warnings and validations on every render.
+- **Compiling on the phone.** Hermes receives plain source from Metro and compiles it as it runs, instead of loading bytecode built ahead of time.
+- **Tooling.** Fast Refresh, LogBox and the debugger connection all run alongside your app.
+
+The React Native docs put it plainly: JavaScript performance "suffers greatly" in development mode. How much depends on the app, but a screen that drops frames in development can be smooth in release. So a slow screen in development tells you little. Build a release version before you decide something needs fixing.
+
+### Errors
+
+In development, an uncaught error opens LogBox's red error screen with the message and a stack trace. The app keeps running, and when you fix the code, Fast Refresh picks up the change.
+
+In a release build, LogBox doesn't exist. An uncaught JavaScript error is turned into a native crash, and the operating system closes the app. The crash report then shows a minified stack trace, which you turn back into your code with [source maps](/docs/foundations/metro-and-the-bundle#source-maps).
+
+<UnderTheHood title="why the same error crashes only in release">
+
+When a JavaScript error is fatal, React Native reports it to native code, which raises a native exception. On iOS, a debug build catches that exception, so LogBox can show the error instead. A release build doesn't catch it, so it ends the app like any other unhandled native exception. Android behaves the same way: the error becomes a crash outside a debug build.
+
+</UnderTheHood>
+
+### Which build is which
+
+Expo uses "development build" for one specific thing, and it helps to place it next to the other builds you'll meet.
+
+<Diagram
+  name="foundations/development-and-release-builds/four-builds"
+  alt="Two dashed bands. Development, made for you, holds two columns: Expo Go, with Expo's fixed set of native code, JavaScript from Metro, developer tools, for trying things out; and a development build, with your native code, JavaScript from Metro, developer tools, for day-to-day work. Release, what users run, holds two columns: a preview build, with your native code, JavaScript packed inside, no developer tools, for speed and testing; and a production build, with your native code, JavaScript inside or from an update, no developer tools, for the store. Arrows run left to right. Caption: Expo Go and development builds load your JavaScript from Metro. Preview and production builds carry their own, so they behave like what users install."
+/>
+
+- **Expo Go** is a prebuilt app from the store. It loads your JavaScript from Metro and has a fixed set of native libraries.
+- **A development build** is a debug build of your own app, with the `expo-dev-client` library added. The Expo docs call it "your own version of Expo Go", with your native code inside.
+- **A preview build** is a release build installed directly on test devices. In a new project's `eas.json`, it's the `preview` profile, with `distribution: "internal"`.
+- **A production build** is the release build you submit to the stores.
+
+To run a release build on your own simulator or device:
+
+```sh title="A release build, locally"
+# Expo
+npx expo run:ios --configuration Release
+npx expo run:android --variant release
+
+# React Native CLI
+npx react-native run-ios --mode Release
+npx react-native run-android --mode release
+```
+
+With EAS, `eas build --profile preview` builds one in the cloud that testers can install.
+
+## Common pitfalls
+
+### Fixing slowness you only see in development
+
+A screen stutters, and you start memoizing components or rewriting a list. In development, JavaScript runs much slower than users will ever see it. **Check it in a release build first.** If it's still slow there, profile it there too. [Measuring Performance](/docs/shipping/measuring-performance) covers how.
+
+### It works in development, but breaks in release
+
+Something works in development, then fails in a release build. Release runs different code:
+
+- **Minified names.** Code that relies on function or class names, like `constructor.name`, gets the short names the minifier picked.
+- **Missing values.** A local environment variable, or a file only on your machine, isn't there in a build made somewhere else.
+- **`__DEV__`-only code.** Setup that only runs inside an `if (__DEV__)` block is gone.
+
+**Build and test a release version before you ship.**
+
+### Network requests fail only in the Android release build
+
+Requests to a plain `http://` address work in development and fail in release. React Native and Expo templates allow unencrypted traffic only in Android debug builds, so the development server can be reached over HTTP. Release builds block it. **Use HTTPS**, or allow specific domains with an Android network security config.
+
+### The app closes instead of showing an error
+
+A release build crashes where development showed a red error screen. The error was always there. Release just has no LogBox to catch it. **Wrap screens in an error boundary, and report crashes with source maps** so you can read the stack trace.
+
+### `console.log` slows down the release build
+
+`console.log` calls stay in a release bundle and still run. The React Native docs warn that they can be a big bottleneck on the JavaScript thread. **Remove them from release builds with `babel-plugin-transform-remove-console`:**
+
+```js title="babel.config.js"
+module.exports = function (api) {
+  api.cache(true);
+  return {
+    presets: ["babel-preset-expo"],
+    env: {
+      production: { plugins: ["transform-remove-console"] },
+    },
+  };
+};
+```
+
+## Related
+
+<Cards>
+  <Card title="Measuring Performance" href="/docs/shipping/measuring-performance" description="Profiling a release build to find what's actually slow." />
+  <Card title="Debugging" href="/docs/shipping/debugging" description="The tools a development build gives you, and reading crashes from release." />
+  <Card title="Expo Go and Development Builds" href="/docs/expo/expo-go-and-development-builds" description="When Expo Go stops being enough, and what a development build adds." />
+  <Card title="EAS Build and Submit" href="/docs/expo/eas-build-and-submit" description="Build profiles, and building release versions in the cloud." />
+</Cards>
+
+## Sources
+
+- [Performance Overview](https://reactnative.dev/docs/performance), React Native docs (development mode is slower, `console.log` in bundled apps)
+- [Debugging Basics](https://reactnative.dev/docs/debugging), React Native docs (Dev Menu, LogBox and DevTools disabled in release)
+- [Debugging Release Builds](https://reactnative.dev/docs/debugging-release-builds), React Native docs (unhandled exceptions, source maps)
+- [Running On Device](https://reactnative.dev/docs/running-on-device), React Native docs (`--mode release`)
+- [Introduction to development builds](https://docs.expo.dev/develop/development-builds/introduction/), Expo docs
+- [Configure EAS Build with eas.json](https://docs.expo.dev/build/eas-json/), Expo docs (`development`, `preview` and `production` profiles)
+- [Expo CLI](https://docs.expo.dev/more/expo-cli/), Expo docs (`run:ios --configuration Release`, `run:android --variant release`, `__DEV__` code stripped)
+- [RCTAssert.m](https://github.com/facebook/react-native/blob/main/packages/react-native/React/Base/RCTAssert.m), React Native source (fatal errors caught only in debug)
+- [AgpConfiguratorUtils.kt](https://github.com/facebook/react-native/blob/main/packages/gradle-plugin/react-native-gradle-plugin/src/main/kotlin/com/facebook/react/utils/AgpConfiguratorUtils.kt), React Native source (cleartext traffic allowed in debug only)

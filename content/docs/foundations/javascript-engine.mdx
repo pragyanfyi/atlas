@@ -80,7 +80,7 @@ This is part of why a large bundle hurts less under Hermes than under an engine 
 
 Development is different. Metro serves your code as plain JavaScript, so it can reload fast when you save. Hermes compiles it on the phone as it goes, and development mode adds extra checks on top.
 
-That makes JavaScript much slower in development than in a release build. Measure performance in release builds only.
+That makes JavaScript much slower in development than in a release build. [Development and Release Builds](/docs/foundations/development-and-release-builds) covers what else changes, and why you measure only in release.
 
 ## Where the engine sits
 
@@ -143,10 +143,6 @@ HermesInternal?.getRuntimeProperties?.()["OSS Release Version"];
 ```
 
 ## Common pitfalls
-
-### Measuring in development mode
-
-In development, Hermes compiles your code on the phone, and React adds extra checks. Your code can run several times slower than in release. A screen that feels slow in development may be fine for users. **Profile a release build before you change code.**
 
 ### Assuming every JavaScript feature exists
 

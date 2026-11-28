@@ -27,7 +27,7 @@ Metro does both. It also knows things a web bundler doesn't need to: that `Butto
 
 ## When you don't need this
 
-Most of the time, Metro is invisible. Expo and the React Native template configure it, and you only meet it as the server you start in the morning. Come back to this page when the app can't reach Metro, when a module won't resolve, when a crash report shows only minified names, or when release behaves differently from development.
+Most of the time, Metro is invisible. Expo and the React Native template configure it, and you only meet it as the server you start in the morning. Come back to this page when the app can't reach Metro, when a module won't resolve, or when a crash report shows only minified names.
 
 ## How it works
 
@@ -85,7 +85,7 @@ A development build of your app has no JavaScript inside it. At launch, it asks 
 
 The development bundle is built for change, not speed. `__DEV__` is `true`, so React and React Native keep their warnings and extra checks. The code isn't minified. Hermes reads it as source and compiles it on the phone. Images are served by Metro over HTTP too.
 
-This is why JavaScript is much slower in development than in release, and why performance should only be measured in a release build.
+This is why JavaScript is much slower in development than in release. [Development and Release Builds](/docs/foundations/development-and-release-builds) covers the other differences.
 
 ### Fast Refresh
 
@@ -154,10 +154,6 @@ The bundle fails with a module Metro can't find. Three common causes:
 ### Type errors in a working app
 
 The app runs with a TypeScript error in it. Metro removes types without checking them. **Run `tsc --noEmit`** in your editor or in CI to catch them.
-
-### It works in development, but breaks in release
-
-Something works in development, then fails in a release build. Release is a different bundle: `__DEV__` is `false`, the code is minified, and it runs as bytecode. Code that relies on function or class names breaks when minification shortens them. A value only set on your machine, like a local environment variable, is missing from a build made somewhere else. **Build and test a release version before you ship.**
 
 ## Related
 

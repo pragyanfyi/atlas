@@ -9,6 +9,7 @@
     "host-components",
     "layout",
     "metro-and-the-bundle",
-    "native-code"
+    "native-code",
+    "development-and-release-builds"
   ]
 }
