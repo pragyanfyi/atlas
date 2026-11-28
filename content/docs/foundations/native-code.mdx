@@ -5,7 +5,7 @@ description: "What the iOS and Android projects are, and what a native dependenc
 
 Every React Native app is a normal native app. The `ios/` folder is an Xcode project and the `android/` folder is a Gradle project. Each one builds a real app that starts React Native, loads your JavaScript, and runs it. React Native is a library inside that app, not a replacement for it.
 
-The rule to take away: **your app has two halves, a JavaScript bundle and a native binary. JavaScript can only call native code that's already in the binary, so anything that adds native code only reaches users in a new build.**
+<Rule>JavaScript can only call native code that's already in the binary, so new native code needs a new build.</Rule>
 
 <HelpsToKnow>
 
