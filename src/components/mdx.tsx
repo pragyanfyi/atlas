@@ -2,6 +2,7 @@ import defaultMdxComponents from "fumadocs-ui/mdx";
 import type { MDXComponents } from "mdx/types";
 import {
   HelpsToKnow,
+  Rule,
   UnderTheHood,
   WhatThisReplaced,
 } from "@/components/blocks";
@@ -12,6 +13,7 @@ export function getMDXComponents(components?: MDXComponents) {
     ...defaultMdxComponents,
     Diagram,
     HelpsToKnow,
+    Rule,
     UnderTheHood,
     WhatThisReplaced,
     ...components,

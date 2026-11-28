@@ -5,7 +5,7 @@ description: "How flexbox becomes pixel frames on screen."
 
 Layout is the step that turns your styles into a frame for every view: an x and y position, a width and a height. React Native does it with Yoga, a flexbox engine written in C++. Yoga runs before anything reaches the screen, and the native views receive finished numbers.
 
-The rule to take away: **layout is flexbox, computed by Yoga in C++ before the mount. Native views never lay themselves out. They're placed exactly where Yoga says.**
+<Rule>Yoga turns your flexbox styles into frames before the mount, and native views just take the numbers.</Rule>
 
 <HelpsToKnow>
 
