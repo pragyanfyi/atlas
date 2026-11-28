@@ -22,6 +22,10 @@ JavaScript can't do any of that alone. So React Native puts it inside a native a
 
 That split is what lets you change JavaScript in seconds, and also what makes some changes need a full build.
 
+## When you don't need this
+
+If you use Expo with Continuous Native Generation and only install libraries that support it, you rarely open `ios/` or `android/`. Expo generates them, links your libraries and builds them. Come back to this page when you add a library with native code, when a module "could not be found", when you plan an over-the-air update, or when you need to write native code yourself.
+
 ## How it works
 
 ### Two halves
@@ -116,6 +120,14 @@ TurboModuleRegistry.getEnforcing(...): 'SomeCamera' could not be found.
 Verify that a module by this name is registered in the native binary.
 ```
 
+<UnderTheHood title="why the error shows up at import, not at the call">
+
+Most libraries look up their TurboModule as soon as their JavaScript loads, with `TurboModuleRegistry.getEnforcing("SomeCamera")`. The lookup asks the native side for a module with that name, and throws if the binary doesn't have one.
+
+So a missing native module usually fails when the file that imports the library first runs, not when you call one of its functions. With inline requires, that's when the screen using it first renders. A library that should work without its native code, like one with a web or Expo Go fallback, uses `TurboModuleRegistry.get` instead, which returns `null` rather than throwing.
+
+</UnderTheHood>
+
 This is also why [Expo Go](/docs/expo/expo-go-and-development-builds) can't run every app. Expo Go is one prebuilt binary with a fixed set of native libraries. Your JavaScript runs on it, but a library that isn't in it can't be added. A **development build** is your own version of that app, built with your native dependencies.
 
 EAS Update tracks this with a **runtime version**: a label on each build that says which native code it has. An update only goes to builds with a matching runtime version, so a bundle that needs a new library doesn't reach a binary without it.
@@ -136,59 +148,40 @@ Expo projects usually don't keep `ios/` and `android/` in git. With [Continuous 
 
 The native project still exists and still builds the same way. It's just output instead of source. To change native settings, you change the app config or add a config plugin, and generate again.
 
-## How it fits with other pieces
-
-- **[What React Native Is](/docs/foundations/what-is-react-native)**: why the app splits into a bundle and a binary at all.
-- **[Metro and the Bundle](/docs/foundations/metro-and-the-bundle)**: how the JavaScript half is built and loaded.
-- **[TurboModules](/docs/new-architecture/turbomodules)** and **[Fabric](/docs/new-architecture/fabric)**: how JavaScript reaches native functions and native views.
-- **[Continuous Native Generation](/docs/expo/continuous-native-generation)**: generating the native folders instead of keeping them.
-- **[EAS Build and Submit](/docs/expo/eas-build-and-submit)**: building the native binary on a server.
-- **[EAS Update](/docs/expo/eas-update)**: shipping the JavaScript half without a build.
-- **[Upgrading](/docs/shipping/upgrading)**: why React Native upgrades touch the native projects.
-
 ## Common pitfalls
 
 ### "could not be found" after installing a library
 
-You install a library, save, and the app shows a red screen saying the module "could not be found", or that it "Cannot find native module". Metro sent the new JavaScript, but the app on your phone is still the old binary. Rebuild it: `npx expo run:ios`, `npx react-native run-ios`, or a new development build. On iOS without Expo, run `pod install` first.
+You install a library, save, and the app shows a red screen saying the module "could not be found", or that it "Cannot find native module". Metro sent the new JavaScript, but the app on your phone is still the old binary. **Rebuild it:** `npx expo run:ios`, `npx react-native run-ios`, or a new development build. On iOS without Expo, run `pod install` first.
 
 ### It works in Expo Go, then a library doesn't
 
-The app ran fine in Expo Go until you added a library, and now it fails. The library's native code isn't in Expo Go. Switch to a [development build](/docs/expo/expo-go-and-development-builds), which you build with your own dependencies.
+The app ran fine in Expo Go until you added a library, and now it fails. The library's native code isn't in Expo Go. **Switch to a [development build](/docs/expo/expo-go-and-development-builds)**, which you build with your own dependencies.
 
 ### An over-the-air update crashes installed apps
 
-An update that worked in development crashes users' apps. It probably depended on native code those builds don't have: a new library, or a newer version of one. Native changes need a new store build. Use a runtime version policy that changes when native code changes, such as `fingerprint`, so an update only reaches builds that can run it.
+An update that worked in development crashes users' apps. It probably depended on native code those builds don't have: a new library, or a newer version of one. Native changes need a new store build. **Use a runtime version policy that changes when native code changes, such as `fingerprint`**, so an update only reaches builds that can run it.
 
 ### Hand edits disappear
 
-You changed `Info.plist` or `AndroidManifest.xml` in an Expo project, and the change is gone after the next build. Under Continuous Native Generation, `npx expo prebuild --clean` and cloud builds generate the folders again from your app config. Make the change in the app config or a config plugin instead.
+You changed `Info.plist` or `AndroidManifest.xml` in an Expo project, and the change is gone after the next build. Under Continuous Native Generation, `npx expo prebuild --clean` and cloud builds generate the folders again from your app config. **Make the change in the app config or a config plugin instead.**
 
 ### A permission prompt crashes the app on iOS
 
-The app crashes the moment it asks for the camera, photos or location. iOS requires a usage description in `Info.plist`, like `NSCameraUsageDescription`, for each protected API, and stops the app if it's missing. Add it, and rebuild: `Info.plist` is part of the binary. Many libraries' config plugins add it for you in Expo projects.
+The app crashes the moment it asks for the camera, photos or location. iOS requires a usage description in `Info.plist`, like `NSCameraUsageDescription`, for each protected API, and stops the app if it's missing. **Add it, and rebuild:** `Info.plist` is part of the binary. Many libraries' config plugins add it for you in Expo projects.
 
 ### Upgrading a library breaks the build
 
-A library upgrade bumps its native code too, and the build fails or crashes at launch. Native libraries depend on specific React Native versions. Check the library's supported versions before upgrading either one, and rebuild from clean (`pod install` again on iOS) after the change.
+A library upgrade bumps its native code too, and the build fails or crashes at launch. Native libraries depend on specific React Native versions. **Check the library's supported versions before upgrading either one**, and rebuild from clean (`pod install` again on iOS) after the change.
 
-<UnderTheHood title="why the error shows up at import, not at the call">
+## Related
 
-Most libraries look up their TurboModule as soon as their JavaScript loads, with `TurboModuleRegistry.getEnforcing("SomeCamera")`. The lookup asks the native side for a module with that name, and throws if the binary doesn't have one.
-
-So a missing native module usually fails when the file that imports the library first runs, not when you call one of its functions. With inline requires, that's when the screen using it first renders. A library that should work without its native code, like one with a web or Expo Go fallback, uses `TurboModuleRegistry.get` instead, which returns `null` rather than throwing.
-
-</UnderTheHood>
-
-## When you can ignore this
-
-If you use Expo with Continuous Native Generation and only install libraries that support it, you rarely open `ios/` or `android/`. Expo generates them, links your libraries and builds them. Come back to this page when you add a library with native code, when a module "could not be found", when you plan an over-the-air update, or when you need to write native code yourself.
-
-## Where to go next
-
-- [TurboModules](/docs/new-architecture/turbomodules): how JavaScript calls native code.
-- [Continuous Native Generation](/docs/expo/continuous-native-generation): letting Expo generate the native projects.
-- [Expo Go and Development Builds](/docs/expo/expo-go-and-development-builds): building an app with your own native code.
+<Cards>
+  <Card title="TurboModules" href="/docs/new-architecture/turbomodules" description="How JavaScript calls the native code in your binary." />
+  <Card title="Expo Go and Development Builds" href="/docs/expo/expo-go-and-development-builds" description="Building an app with your own native code." />
+  <Card title="Continuous Native Generation" href="/docs/expo/continuous-native-generation" description="Letting Expo generate the native projects instead of keeping them." />
+  <Card title="Upgrading" href="/docs/shipping/upgrading" description="Why React Native upgrades touch the native projects." />
+</Cards>
 
 ## Sources
 

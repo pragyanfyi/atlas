@@ -86,6 +86,14 @@ When React finishes rendering, React Native's C++ core keeps a copy of each host
 
 On each update, React Native compares the new shadow tree with the last one and produces a list of changes: create this view, set these props, add it to that parent, remove that one. The main thread applies the list to real views. That is the mount, and it's the only step that touches native views.
 
+<UnderTheHood title="why React Native keeps a C++ copy of every view">
+
+Native views can only be touched on the main thread. If React Native compared trees by reading the real views, every update would need the main thread, and a busy main thread would stall your JavaScript too.
+
+Shadow nodes avoid that. They are immutable: an update builds new nodes for what changed and shares the rest with the previous tree. So the JavaScript thread can build and lay out the next tree while the main thread still shows the current one, and the main thread only receives the final list of changes.
+
+</UnderTheHood>
+
 Each host component has a native counterpart on each platform, which React Native creates on the first mount and then updates in place. [What React Native Is](/docs/foundations/what-is-react-native#what-each-component-becomes) lists which platform view backs each component, and [Fabric](/docs/new-architecture/fabric) covers the pipeline in depth.
 
 ### Props become native settings
@@ -137,46 +145,29 @@ React Native's built-ins aren't the only host components. A library with native 
 
 To React, a library's native component is a host component like `<View>`. It has a shadow node, gets mounted, and is backed by a real view. It also needs that native view to be in your app's build.
 
-## How it fits with other pieces
-
-- **[Threads](/docs/foundations/threads)**: render, commit and layout run on the JavaScript thread. Only the mount runs on the main thread.
-- **[Layout](/docs/foundations/layout)**: computes the size and position stored on each shadow node.
-- **[Fabric](/docs/new-architecture/fabric)**: the renderer that turns host components into native views.
-- **[Codegen](/docs/new-architecture/codegen)**: generates the glue for host components that libraries add.
-- **[Platform Differences](/docs/native-ui/platform-differences)**: why the same host component looks different on each platform.
-- **[What a Render Costs](/docs/rendering-and-state/render-cost)**: rendering composites is JavaScript work, and mounting host components is native work.
-
 ## Common pitfalls
 
 ### "Unimplemented component" on screen
 
 When React Native receives a host component it has no native view for, it shows a placeholder naming the missing component instead of the real one. The JavaScript knows about the component, but the native binary doesn't.
 
-The cause is almost always a library with native code that isn't in the current build: you installed it and reloaded, or you're running in Expo Go, which only includes a fixed set of native modules. Rebuild the app, or make a [development build](/docs/expo/expo-go-and-development-builds).
+The cause is almost always a library with native code that isn't in the current build: you installed it and reloaded, or you're running in Expo Go, which only includes a fixed set of native modules. **Rebuild the app, or make a [development build](/docs/expo/expo-go-and-development-builds).**
 
 ### Native code can't find a view
 
-A view inspector, a screenshot library or your own native module looks for a view that you rendered, and it isn't there. If the `<View>` only did layout, it was flattened away. Add `collapsable={false}` to keep it in the native tree.
+A view inspector, a screenshot library or your own native module looks for a view that you rendered, and it isn't there. If the `<View>` only did layout, it was flattened away. **Add `collapsable={false}`** to keep it in the native tree.
 
 ### A prop that does nothing
 
-A prop works on one platform and silently does nothing on the other. Check the docs for a platform marker. Props like `android_ripple` exist for one platform's views only. Reach for `Platform.select` when the two platforms need different props.
+A prop works on one platform and silently does nothing on the other. **Check the docs for a platform marker.** Props like `android_ripple` exist for one platform's views only. **Reach for `Platform.select`** when the two platforms need different props.
 
 ### A ref that isn't a native node
 
-You put a ref on your own component and call `measure()` or `focus()`, and get `undefined`. Composite components don't have a native node. Pass the ref down to the host component inside, which in React 19 is a plain `ref` prop.
+You put a ref on your own component and call `measure()` or `focus()`, and get `undefined`. Composite components don't have a native node. **Pass the ref down to the host component inside**, which in React 19 is a plain `ref` prop.
 
 ### Too many real views
 
-Deep trees of wrappers that draw something, like a background, a border or a shadow at every level, all survive flattening. Each one is a native view to create, lay out and keep in memory. In long lists, that adds up, and it's native work that memoizing your JavaScript doesn't reduce. If one wrapper can carry the background and border, the others can stay layout-only and be flattened.
-
-<UnderTheHood title="why React Native keeps a C++ copy of every view">
-
-Native views can only be touched on the main thread. If React Native compared trees by reading the real views, every update would need the main thread, and a busy main thread would stall your JavaScript too.
-
-Shadow nodes avoid that. They are immutable: an update builds new nodes for what changed and shares the rest with the previous tree. So the JavaScript thread can build and lay out the next tree while the main thread still shows the current one, and the main thread only receives the final list of changes.
-
-</UnderTheHood>
+Deep trees of wrappers that draw something, like a background, a border or a shadow at every level, all survive flattening. Each one is a native view to create, lay out and keep in memory. In long lists, that adds up, and it's native work that memoizing your JavaScript doesn't reduce. **Let one wrapper carry the background and border**, so the others stay layout-only and get flattened.
 
 <WhatThisReplaced>
 
@@ -184,12 +175,14 @@ In the old architecture, each host component had a "view manager" in native code
 
 </WhatThisReplaced>
 
-## Where to go next
+## Related
 
-- [Layout](/docs/foundations/layout): how flexbox styles become the sizes on each shadow node.
-- [Fabric](/docs/new-architecture/fabric): render, commit and mount in depth.
-- [Platform Differences](/docs/native-ui/platform-differences): when the same component should look different.
-- [What a Render Costs](/docs/rendering-and-state/render-cost): what each render does on the phone.
+<Cards>
+  <Card title="Fabric" href="/docs/new-architecture/fabric" description="Render, commit and mount in depth: the renderer that turns host components into native views." />
+  <Card title="Codegen" href="/docs/new-architecture/codegen" description="The generated glue behind host components that libraries add." />
+  <Card title="Platform Differences" href="/docs/native-ui/platform-differences" description="Why the same host component looks different on each platform." />
+  <Card title="What a Render Costs" href="/docs/rendering-and-state/render-cost" description="Rendering composites is JavaScript work. Mounting host components is native work." />
+</Cards>
 
 ## Sources
 

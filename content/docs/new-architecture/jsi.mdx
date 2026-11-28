@@ -34,6 +34,12 @@ JSI removes all three. A call is a direct function call. Values can stay where t
   alt="Two rows. Before, the bridge: getToken() in JavaScript, then turn into JSON, queue and send later, native module, JSON back, and a callback later. Caption: async only, the value is copied out and copied back. Now, JSI: const t = getToken() makes a direct call to a host function in C++, which calls native code, and an arrow returns the value to the caller in the same call."
 />
 
+## When you don't need this
+
+Most apps never touch JSI directly. You use it through libraries, and you write native code with the [Expo Modules API](/docs/expo/expo-modules-api) or a [TurboModule](/docs/new-architecture/turbomodules) spec, which generate the JSI side for you.
+
+Writing raw JSI makes sense for a few things: wrapping an existing C++ library, sharing large buffers, or a hot path where every microsecond counts. Even then, the rules on this page apply.
+
 ## How it works
 
 JSI is an interface, not an engine. The engine implements it. Hermes, the engine React Native ships with, implements JSI, so React Native's C++ core can work with Hermes without knowing how Hermes works inside. Any engine with a JSI implementation can run React Native. Community packages provide one for JavaScriptCore and for V8.
@@ -102,6 +108,12 @@ JSI works in the other direction too. C++ can create JavaScript strings, objects
 
 There is one condition: **the runtime can only be used from one thread at a time.** In React Native, that is the JavaScript thread. Native code running on another thread must not touch JavaScript values directly. It queues a function onto the JavaScript thread, and that function does the JavaScript work.
 
+<UnderTheHood title="why host objects shouldn't touch JavaScript when they're freed">
+
+A host object is freed when the JavaScript garbage collector decides it's no longer used. The C++ destructor runs from inside the garbage collector, and you don't control which thread that happens on. So a destructor must not call back into JavaScript or use the runtime. Clean up native resources only.
+
+</UnderTheHood>
+
 ## Sync for quick work, async for slow work
 
 JSI makes synchronous calls possible. It doesn't make them free. A synchronous call holds the JavaScript thread for as long as the native code takes.
@@ -118,7 +130,7 @@ So well-built native APIs split work by how long it takes:
 
 TurboModules make this choice visible in their type spec. A method that returns a plain value is synchronous. A method that returns a Promise is asynchronous. [TurboModules](/docs/new-architecture/turbomodules) covers how.
 
-## How it fits with other pieces
+## What's built on JSI
 
 JSI is the floor the rest of the New Architecture stands on.
 
@@ -137,37 +149,25 @@ Some libraries use JSI for things the bridge couldn't do at all. Reanimated runs
 
 A synchronous call that takes 200 ms holds the JavaScript thread for 200 ms. Taps wait, renders wait, and timers fire late. It is the same problem as any long JavaScript task, but harder to spot, because the slow part is in native code and the call looks like one cheap line.
 
-Treat a synchronous native call like a function that runs on the JavaScript thread. If it touches the disk, the network or a lot of data, it should return a Promise.
+Treat a synchronous native call like a function that runs on the JavaScript thread. **If it touches the disk, the network or a lot of data, it should return a Promise.**
 
 ### A synchronous call that waits on the main thread
 
 Some native work has to run on the main thread, like anything that reads or changes a UIKit or Android view object. If a synchronous call needs it, the JavaScript thread waits for the main thread. When the main thread is busy, with a heavy layout pass or a big list scrolling in, your JavaScript stalls too.
 
-Prefer async methods for anything that needs the main thread.
+**Prefer async methods for anything that needs the main thread.**
 
 ### Touching JavaScript from the wrong thread
 
 Native code that calls a JavaScript function, or reads a JavaScript value, from a background thread breaks the one-thread rule. The result is a crash, and often not a clean one: it happens only sometimes, somewhere deep in the engine.
 
-If you see random crashes inside Hermes after adding a native module, check where its callbacks run. Results must be queued back to the JavaScript thread.
+If you see random crashes inside Hermes after adding a native module, check where its callbacks run. **Results must be queued back to the JavaScript thread.**
 
 ### Crashes on reload
 
 A full reload in development throws the JavaScript runtime away and makes a new one. Native code that kept a JavaScript function or object from the old runtime now holds something that no longer exists. Using it crashes.
 
-Well-written libraries guard against this. If a crash only happens after you press reload, a native module holding onto old JavaScript values is a likely cause.
-
-<UnderTheHood title="why host objects shouldn't touch JavaScript when they're freed">
-
-A host object is freed when the JavaScript garbage collector decides it's no longer used. The C++ destructor runs from inside the garbage collector, and you don't control which thread that happens on. So a destructor must not call back into JavaScript or use the runtime. Clean up native resources only.
-
-</UnderTheHood>
-
-## When you don't need this
-
-Most apps never touch JSI directly. You use it through libraries, and you write native code with the [Expo Modules API](/docs/expo/expo-modules-api) or a [TurboModule](/docs/new-architecture/turbomodules) spec, which generate the JSI side for you.
-
-Writing raw JSI makes sense for a few things: wrapping an existing C++ library, sharing large buffers, or a hot path where every microsecond counts. Even then, the rules above apply.
+Well-written libraries guard against this. If a crash only happens after you press reload, a native module holding onto old JavaScript values is a likely cause. **Update the library, or check its issues for a reload fix.**
 
 <WhatThisReplaced>
 
@@ -175,13 +175,14 @@ JSI replaced [the bridge](/docs/history/the-bridge), the asynchronous message qu
 
 </WhatThisReplaced>
 
-## Where to go next
+## Related
 
-- [TurboModules](/docs/new-architecture/turbomodules): native modules built on JSI.
-- [Codegen](/docs/new-architecture/codegen): the generated glue between your spec and JSI.
-- [Fabric](/docs/new-architecture/fabric): how the renderer uses JSI.
-- [Bridgeless Mode](/docs/new-architecture/bridgeless): what's left when the bridge is gone.
-- [The Life of a Tap](/docs/foundations): one event crossing JSI and back.
+<Cards>
+  <Card title="TurboModules" href="/docs/new-architecture/turbomodules" description="Native modules built on JSI, and how their spec picks sync or async." />
+  <Card title="Codegen" href="/docs/new-architecture/codegen" description="The generated glue between your spec and JSI." />
+  <Card title="Bridgeless Mode" href="/docs/new-architecture/bridgeless" description="What's left once everything uses JSI and the bridge is gone." />
+  <Card title="The Life of a Tap" href="/docs/foundations" description="One event crossing JSI and back." />
+</Cards>
 
 ## Sources
 
