@@ -2,3 +2,194 @@
 title: "Codegen"
 description: "How a TypeScript spec becomes native glue code at build time."
 ---
+
+Codegen is the build step that reads typed specs, written in TypeScript or Flow, and writes the native code that connects them to JavaScript. Every [TurboModule](/docs/new-architecture/turbomodules) and every native component on [Fabric](/docs/new-architecture/fabric) starts from such a spec. Codegen turns it into C++ glue, an Objective-C protocol for iOS and a Java class or interface for Android, and your own native code builds on top of those.
+
+It runs on your computer while the app builds, never on the phone. By the time the app starts, the generated code is compiled into the binary like any other native code.
+
+<Rule>Codegen turns each typed spec into native code when the app is built, so a native side that doesn't match the spec shows up when you build instead of when a call runs.</Rule>
+
+<HelpsToKnow>
+
+- [TurboModules](/docs/new-architecture/turbomodules): native modules on the New Architecture, and what their specs look like.
+- [Host Components](/docs/foundations/host-components): native views you render from JSX, which libraries add with their own specs.
+- [Native Code in Your App](/docs/foundations/native-code): the JavaScript bundle and the native binary, and why native changes need a new build.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Before Codegen, the two sides of a native module or view only met while the app ran. [Legacy native modules](/docs/history/legacy-native-modules#when-a-call-didnt-match) listed their methods with macros that React Native read at startup, and a call with the wrong arguments built fine and failed when it ran. Native views worked the same way: JavaScript learned which props a view took by asking the native side, at runtime.
+
+The New Architecture also needed a lot more code between the two sides. Every module method needs C++ that turns JavaScript values into native ones and back, and every native component needs C++ props and a shadow node for Fabric's core. Writing that by hand for every library would be slow and easy to get wrong.
+
+Codegen solves both. You write one typed description, and the glue is generated from it. Because the generated code is typed, the compiler checks your native code against it, so most mismatches surface before anyone runs the app.
+
+Codegen is optional in principle: the generated code could be written by hand. In practice, React Native's own modules, community libraries and the official guides all use it.
+
+## When you don't need this
+
+If you only use libraries, Codegen runs for you. Each library ships its specs, and your app's build generates their code along with everything else. You only meet Codegen when one of those builds fails.
+
+If you write native code with the [Expo Modules API](/docs/expo/expo-modules-api), you don't write specs at all. It reads your Swift and Kotlin function signatures instead and connects them to JSI itself.
+
+Read on when you write a TurboModule or native component, or when a build fails inside generated code.
+
+## How it works
+
+### Specs
+
+A spec is a TypeScript or Flow file that describes one module or one component. Codegen finds them by name:
+
+- **A module spec** starts with `Native`, like `NativeToast.ts`. It declares one interface named `Spec` that extends `TurboModule`, and looks the module up once with `TurboModuleRegistry`. [TurboModules](/docs/new-architecture/turbomodules#the-spec) has a full example.
+- **A component spec** ends with `NativeComponent`, like `MapViewNativeComponent.ts`. It declares the props and passes them to `codegenNativeComponent`. [Fabric](/docs/new-architecture/fabric#native-components-on-fabric) has a full example.
+
+A file named any other way is ignored, even if it's inside the specs folder. The spec is also ordinary TypeScript, so the same file types your JavaScript calls.
+
+### `codegenConfig`
+
+Codegen only looks at packages that opt in. A library or app does that with a `codegenConfig` block in its `package.json`:
+
+```json title="package.json"
+{
+  "codegenConfig": {
+    "name": "ToastSpec",
+    "type": "modules",
+    "jsSrcsDir": "specs",
+    "android": {
+      "javaPackageName": "com.example.toast"
+    }
+  }
+}
+```
+
+| Key | What it does |
+| --- | --- |
+| `name` | Names the generated files and the C++ library they form. |
+| `type` | `modules`, `components` or `all`: which kinds of spec to generate for. |
+| `jsSrcsDir` | The folder Codegen searches for spec files. |
+| `android.javaPackageName` | The Java package the generated Android classes go in. |
+| `ios` | Optional mappings from a module or component name to the Objective-C class that implements it. |
+
+A library's block lives in the library's own `package.json`. Your app only needs one if the app itself contains specs.
+
+### When it runs
+
+Codegen runs as part of the native build, once for your app and once for each library that has a `codegenConfig`:
+
+- **On Android**, the React Native Gradle plugin runs it before every build. It reads the specs into a schema, then generates code from the schema. The output lands in each project's `build/generated/source/codegen` folder.
+- **On iOS**, it runs during `pod install`, and the output lands in `ios/build/generated/ios`. A build phase named Generate Specs also runs it again before compiling when one of your app's own spec files has changed.
+
+<Diagram
+  name="new-architecture/codegen/spec-to-native-code"
+  alt="Two bands. At build time, on your computer: NativeToast.ts, your spec, goes into Codegen, which writes three things: C++ glue to JSI for both platforms in purple, an Objective-C protocol to adopt for iOS in green, and an abstract class to extend for Android in green. All three are compiled with your native class. A note says Android runs it before every build, and iOS runs it at pod install and again before compiling when one of your specs changed. In the app: Toast.show('Hi') goes through the generated glue to your native class. Caption: Codegen reads the spec and writes everything between JavaScript and your native class. Your class has to match what it wrote, and the compiler checks that."
+/>
+
+The generated code lives in build folders, so it isn't committed and is made again on a clean build. A library's generated code is made inside your app's build too, using the React Native version your app runs. With Expo, [prebuild](/docs/expo/continuous-native-generation) and `npx expo run` trigger the same steps, because they run Gradle and `pod install` underneath.
+
+You can run it by hand to read the output: `npx @react-native-community/cli codegen` generates code for the project in the current folder, and `--platform ios` or `--platform android` limits it to one platform.
+
+### What it generates
+
+| From | Shared C++ | iOS | Android |
+| --- | --- | --- | --- |
+| A module spec | Glue that turns each JSI call into a call on your native module | An Objective-C protocol your class adopts | An abstract Java class your module extends |
+| A component spec | Props, a shadow node and an event emitter for Fabric's core | Helpers for a view that extends `RCTViewComponentView` | A view manager interface and delegate that pass props to your view |
+
+The JavaScript side of a component gets something too, at a different time. When Metro bundles a file that calls `codegenNativeComponent`, a Babel plugin reads the same spec and replaces the call with the component's view config: the list of props and events the native view accepts. So JavaScript knows a view's props from the bundle, without asking the native side while the app runs.
+
+## How types map to native code
+
+The types in a spec decide what your native method receives. A few common ones:
+
+| In the spec | iOS (Objective-C) | Android (Java and Kotlin) |
+| --- | --- | --- |
+| `string` | `NSString *` | `String` |
+| `boolean` | `BOOL` | `boolean` |
+| `number` | `double` | `double` |
+| An object type with listed fields | A generated C++ struct with typed fields | `ReadableMap` |
+| `Object` or `UnsafeObject` | `NSDictionary *` | `ReadableMap` |
+| `Array<T>` | `NSArray *` | `ReadableArray` |
+| A callback function | `RCTResponseSenderBlock` | `Callback` |
+| A returned `Promise<T>` | Resolve and reject blocks as the last arguments | A `Promise` as the last argument |
+
+A few rules follow from the table:
+
+- **Optional and nullable values arrive boxed.** A `number | null` argument is an `NSNumber *` on iOS and a `Double` on Android, so you have to check for null. On iOS, values a synchronous method returns are boxed too, which is why a method returning `boolean` returns an `NSNumber *`.
+- **`Int32`, `Float` and `Double` narrow a number on iOS.** These come from `CodegenTypes` in `react-native` and are plain numbers in JavaScript. An `Int32` argument arrives as `NSInteger` on iOS, but an Android module still receives a `double`. Component props use them more: a prop typed `Int32` is an integer in the C++ props on both platforms.
+- **Listed fields beat a loose object.** An object type with named fields becomes a typed struct on iOS, so a missing or misspelled field is a compile error there. `Object` and `UnsafeObject` give you a dictionary and no checks on either platform.
+
+Component specs have a few extra types from `CodegenTypes`: `WithDefault<T, value>` gives a prop a default value, and `DirectEventHandler` and `BubblingEventHandler` declare events. The [appendix](https://reactnative.dev/docs/appendix) lists the full mapping.
+
+A type Codegen can't map to native code fails the build with an error such as `TypeScript type annotation '...' is unsupported in NativeModule specs`. So does a spec that breaks the naming rules, like an interface not called `Spec`. The message names the module, which makes these quick to fix.
+
+## Where a mismatch shows up
+
+A spec connects three things: the JavaScript that calls it, the native class that implements it, and the binary the user has installed. Each pair is checked at a different time.
+
+<Diagram
+  name="new-architecture/codegen/where-mistakes-show-up"
+  alt="Three columns: while you edit, when you build, when the app runs. While you edit: Toast.show(42) is caught by TypeScript, because 42 is not a string. When you build: a spec that uses a type Codegen can't map fails the build, and an Android class missing a method is a compile error. An iOS class missing a method is only a warning, drawn dashed, with an arrow to the runtime column, where it fails when JavaScript calls that method. Also at runtime: a spec changed but the app not rebuilt, so the method is undefined. Caption: Codegen moves most mismatches to the build. Legacy native modules found every one of them only when the app ran."
+/>
+
+- **JavaScript against the spec**: TypeScript checks it in your editor, because the spec types the module or component you import.
+- **The spec against itself**: Codegen checks it at build time, and an unsupported type or a misnamed interface stops the build.
+- **Native code against the spec**: the compiler checks it at build time. On Android a missing or mismatched method is an error, because your class extends a generated abstract class. On iOS the class adopts a generated protocol, and Objective-C only warns about a missing or mismatched method. The app builds, and the call fails when it runs.
+- **JavaScript against the installed binary**: nothing checks this before it runs. If the JavaScript expects a method from a newer spec than the one the installed app was built with, the method is simply missing. [Native Code in Your App](/docs/foundations/native-code#why-native-changes-need-a-new-build) covers why.
+
+## Common pitfalls
+
+### The generated class or protocol doesn't exist
+
+The build fails because it can't find `NativeToastSpec` or a similar generated name. Codegen didn't generate anything for your spec. Usually the file name is wrong, the file is outside `jsSrcsDir`, or the package has no `codegenConfig`.
+
+**Name module specs `Native<Name>` and component specs `<Name>NativeComponent`, keep them inside `jsSrcsDir`, and check that `type` in `codegenConfig` includes their kind.**
+
+### The build fails inside Codegen
+
+The build stops with an error from Codegen, such as `type annotation '...' is unsupported in NativeModule specs` or `All TypeScript interfaces extending TurboModule must be called 'Spec'`. The spec is valid TypeScript but uses something Codegen can't turn into native code, like a type from another package or a class.
+
+**Rewrite the spec with the types Codegen supports, declared in the spec file itself.** The error names the module and usually the property.
+
+### An iOS module builds, then crashes when a method is called
+
+On iOS, a class that adopts the generated protocol but skips a method, or implements it with different argument types, only gets a compiler warning, such as `Method '...' in protocol 'NativeToastSpec' not implemented`. The build succeeds. When JavaScript calls that method, the app throws an "unrecognized selector" error.
+
+**After changing a spec, read the build warnings for your module's class and implement every method the protocol lists, with the argument types it lists.**
+
+### A new spec file is ignored on iOS
+
+You add a new spec file and rebuild in Xcode, but the generated code doesn't appear. The Generate Specs build phase only re-runs for the spec files it knew about at `pod install`.
+
+**Run `pod install` after adding a spec file or a library with native code.** With Expo, `npx expo run:ios` or `npx expo prebuild` does it for you.
+
+### A library breaks the build after a React Native upgrade
+
+Most libraries leave Codegen to your app's build, so their generated code always matches your React Native version. A library can instead ship code it generated itself, with `includesGeneratedCode` in its config. That code was generated for the React Native version the library was built with, and may not compile against yours.
+
+**Check that the library's version supports your React Native version, and update it or ask the maintainers if it ships stale generated code.** Don't edit generated files: the next build overwrites them.
+
+<WhatThisReplaced>
+
+Codegen replaced describing native code at runtime. [Legacy native modules](/docs/history/legacy-native-modules) exported methods with macros and annotations that React Native read while the app ran, and [Paper](/docs/history/paper-renderer) learned each native view's props by asking the native side. Neither was checked before a call ran. Codegen got its single `codegenConfig` in `package.json` in React Native 0.70, and has been part of every build since the New Architecture became the default in 0.76.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="TurboModules" href="/docs/new-architecture/turbomodules" description="The modules whose specs Codegen turns into native interfaces." />
+  <Card title="Fabric" href="/docs/new-architecture/fabric" description="The renderer that uses the props and shadow nodes Codegen writes." />
+  <Card title="Legacy Native Modules" href="/docs/history/legacy-native-modules" description="The untyped modules that only failed when a call ran." />
+  <Card title="Expo Modules API" href="/docs/expo/expo-modules-api" description="Native modules in Swift and Kotlin, without a spec file." />
+</Cards>
+
+## Sources
+
+- [What is Codegen?](https://reactnative.dev/docs/the-new-architecture/what-is-codegen), [Using Codegen](https://reactnative.dev/docs/the-new-architecture/using-codegen) and [The Codegen CLI](https://reactnative.dev/docs/the-new-architecture/codegen-cli), React Native docs
+- [Appendix: Codegen typings](https://reactnative.dev/docs/appendix), React Native docs
+- [Fabric Native Components: Introduction](https://reactnative.dev/docs/fabric-native-components-introduction), React Native docs
+- [ReactPlugin.kt](https://github.com/facebook/react-native/blob/main/packages/gradle-plugin/react-native-gradle-plugin/src/main/kotlin/com/facebook/react/ReactPlugin.kt), React Native source (Android Codegen tasks before `preBuild`)
+- [codegen_utils.rb](https://github.com/facebook/react-native/blob/main/packages/react-native/scripts/cocoapods/codegen_utils.rb) and [generateReactCodegenPodspec.js](https://github.com/facebook/react-native/blob/main/packages/react-native/scripts/codegen/generate-artifacts-executor/generateReactCodegenPodspec.js), React Native source (iOS Codegen at `pod install` and the Generate Specs phase)
+- [errors.js](https://github.com/facebook/react-native/blob/main/packages/react-native-codegen/src/parsers/errors.js), [GenerateModuleJavaSpec.js](https://github.com/facebook/react-native/blob/main/packages/react-native-codegen/src/generators/modules/GenerateModuleJavaSpec.js) and [serializeMethod.js](https://github.com/facebook/react-native/blob/main/packages/react-native-codegen/src/generators/modules/GenerateModuleObjCpp/serializeMethod.js), React Native source (spec errors and type mapping)
+- [babel-plugin-codegen](https://github.com/facebook/react-native/blob/main/packages/babel-plugin-codegen/index.js), React Native source (view configs generated at bundle time)
