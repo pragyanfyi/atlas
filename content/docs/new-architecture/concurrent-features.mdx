@@ -2,3 +2,196 @@
 title: "Concurrent Features"
 description: "Why transitions and Suspense now work on native."
 ---
+
+Concurrent features are the parts of React that let it prepare an update without showing it right away. They include transitions (`startTransition` and `useTransition`), `useDeferredValue`, Suspense that keeps the current screen up while the next one loads, and `<Activity>`. For an update marked this way, React can start rendering, pause to handle something more urgent, start again or throw the work away, and the screen keeps showing the current UI until the new one is finished.
+
+On React Native these features need the New Architecture, because only [Fabric](/docs/new-architecture/fabric) lets React build a new tree that nothing on screen has seen yet.
+
+<Rule>React can pause or throw away a render only while it's building a new tree that nothing has seen yet, so an update you mark as non-urgent keeps the app responsive, but it never makes the work itself faster or moves it off the JavaScript thread.</Rule>
+
+<HelpsToKnow>
+
+- [Fabric](/docs/new-architecture/fabric): render, commit and mount, and why every update builds a new tree.
+- [Threads](/docs/foundations/threads): the JavaScript thread and the main thread, and what each one runs.
+- [What a Render Costs](/docs/rendering-and-state/render-cost): what React does when a component renders.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Without concurrent features, every update React starts runs to the end. If typing in a search box filters a long list, each keystroke renders the whole list again, and while that render runs the JavaScript thread does nothing else. The next keystroke, a tap, a scroll handler all wait behind it, so the app feels stuck even though nothing is broken.
+
+React 18 added a way out: mark the slow update as non-urgent, and React renders it in small pieces, checking between them whether something more urgent is waiting. That only works if a render has no visible effects until it's done, so React can stop it halfway or throw it away.
+
+The [Paper renderer](/docs/history/paper-renderer) couldn't offer that. It created native views while React was still rendering, by sending commands to the native side, so a render that was paused or thrown away had already changed the native view tree. React Native ran React in its older mode on Paper, where every update renders to the end.
+
+Fabric's render only builds new C++ shadow nodes, and nothing on screen changes until the commit. So React Native 0.69, the first release with React 18, turned concurrent features on for the New Architecture only. Its release post says: "if you have not migrated to the New Architecture, you will only be able to leverage the features that don't use concurrent rendering and concurrent features." Since 0.82 every app runs the New Architecture, so every app can use them.
+
+## When you don't need this
+
+Most updates are fast, and marking them as non-urgent changes nothing you can see. Taps and other single input events are already handled as urgent, without any code from you.
+
+Concurrent features also can't help when the slow part isn't React's render: a long calculation in one component, slow native code, or mounting thousands of views on the main thread. They help when an update you trigger is slow to render, and showing the old UI for a moment longer is fine.
+
+## How it works
+
+### Urgent and non-urgent updates
+
+React gives every update a priority, based on where it came from. In React Native, Fabric tells React which kind of event the update came from.
+
+| Update | How React treats it |
+| --- | --- |
+| Inside an event from a native view, like a press, a text change or a scroll | Urgent. Rendered and committed straight away, never paused. Single events like a press get the highest priority. |
+| Anywhere else, like after a `fetch` or a timer | Normal. Rendered to the end once started, never paused. |
+| Inside `startTransition`, or from `useDeferredValue` | Non-urgent. Rendered in pieces, can be paused, restarted or thrown away. |
+| Inside a hidden `<Activity>` | Lowest priority, rendered only when nothing else is waiting. |
+
+Only the last two are concurrent. Every other update renders to the end once React starts it, which is why a slow update has to be marked explicitly.
+
+### Rendering in pieces
+
+React renders a transition one component at a time. Between components it asks React Native's scheduler, a C++ part of the runtime, whether anything else is waiting on the JavaScript thread. If a tap has arrived, React stops, handles the tap with its own render and commit, and the tap's result reaches the screen. Then React goes back to the transition. If the tap changed state the transition depends on, React starts the transition again from the top.
+
+<Diagram
+  name="new-architecture/concurrent-features/interrupted-transition"
+  alt="Two swimlanes. On the JavaScript thread, a dashed orange box, transition render, component by component, labelled pauses: a tap is waiting. A dashed arrow comes up from a green box on the main thread, finger taps a button, into an orange box, tap: render and commit, which has an arrow down to a green box on the main thread, mount: the tap shows on screen. After the tap, an orange box, transition starts again, finishes, then a purple box, commit the transition, with an arrow down to a green box on the main thread, mount: the new list shows. Caption: React renders a transition one component at a time and checks in between. The tap runs first and reaches the screen. Nothing from the transition shows until its commit."
+/>
+
+There's still only one JavaScript thread. A transition doesn't run next to the urgent work, it takes turns with it. What it buys you is that urgent work never waits for the whole slow render, only for the component React was in the middle of.
+
+<UnderTheHood title="when React yields on React Native">
+
+On the web, React's scheduler gives a transition about 5 milliseconds at a time before it lets the browser do other work. React Native replaces that scheduler with its own, written in C++ and installed into the JavaScript runtime as `nativeRuntimeScheduler`.
+
+Its answer to "should React yield?" isn't based on time. React yields when another task now outranks the transition in the scheduler's queue, such as an event from native code, or when the main thread needs the JavaScript thread synchronously. With nothing else waiting, a transition renders straight through.
+
+</UnderTheHood>
+
+### Nothing shows until the commit
+
+While React renders a transition, Fabric clones shadow nodes into a new tree in C++. The tree on screen isn't touched, and the main thread never sees the work in progress. If React throws the render away, those nodes are simply freed. Effects only run after a commit, so they never run for a render that was thrown away.
+
+The commit itself isn't split up. Once the transition finishes rendering, Fabric lays out the new tree and commits it in one go on the JavaScript thread, and the main thread mounts all the changes at once. A transition that changes thousands of views still has a large commit and mount at the end. [Fabric](/docs/new-architecture/fabric#only-the-newest-tree-is-mounted) covers what happens when commits pile up faster than the main thread mounts them.
+
+### Suspense keeps the screen up
+
+A component suspends when it needs something that isn't ready yet: code loaded with `lazy`, a promise read with `use`, or data from a library built on Suspense. React then shows the nearest `<Suspense>` boundary's fallback instead.
+
+What happens to content that's already on screen depends on the update that caused it.
+
+<Diagram
+  name="new-architecture/concurrent-features/suspending-update"
+  alt="Two rows of boxes. A normal update: screen: tab A, then switch to tab B, which suspends, then a red box, the fallback replaces tab A, then data arrives: tab B. Inside startTransition: screen: tab A, then switch to tab B, which suspends, then a green box, tab A stays, isPending is true, then data arrives: tab B. Caption: a transition waits instead of hiding content that's already on screen. Tab A stays up, and isPending can show a small hint instead of a spinner."
+/>
+
+After a normal update, React hides the content and shows the fallback until the data arrives. After a transition, React keeps the old content on screen and waits, because hiding something the user can already see is worse than a short delay. Content that wasn't on screen yet, like a new section inside tab B, still shows its own fallback.
+
+Suspense only knows about data read during render. Data fetched in `useEffect` or in an event handler doesn't suspend anything, so it never shows a fallback and never makes a transition wait.
+
+## Using them
+
+### Transitions
+
+`useTransition` gives you a function to mark updates and a flag that's true while they're in progress.
+
+```tsx title="search-screen.tsx"
+const [query, setQuery] = useState("");
+const [filter, setFilter] = useState("");
+const [isPending, startTransition] = useTransition();
+
+<TextInput
+  value={query}
+  onChangeText={(text) => {
+    setQuery(text); // urgent: the input updates right away
+    startTransition(() => setFilter(text)); // the slow list can wait
+  }}
+/>
+<ResultList filter={filter} style={{ opacity: isPending ? 0.6 : 1 }} />
+```
+
+The input and the list read different state on purpose. The text in the box must update on every keystroke, so it stays urgent. Only the expensive part, the list, goes in the transition. When the user types fast, React abandons the list render for the old text and starts one for the new text.
+
+Navigation libraries and data libraries often call `startTransition` for you, for example when switching tabs. Check their docs before wrapping their calls again.
+
+### Deferred values
+
+`useDeferredValue` does the same from the other side, when you only receive the value and don't control the update that set it.
+
+```tsx title="result-list.tsx"
+function ResultList({ filter }: { filter: string }) {
+  const deferredFilter = useDeferredValue(filter);
+  const isStale = filter !== deferredFilter;
+  return <ExpensiveList filter={deferredFilter} dimmed={isStale} />;
+}
+```
+
+React first renders with the old value, which is fast because nothing changed, then renders again in the background with the new one. There's no fixed delay: the background render starts right away and is thrown away if the value changes again. `ExpensiveList` needs to be wrapped in `memo`, or compiled by the [React Compiler](/docs/rendering-and-state/react-compiler), or the first render isn't cheap at all.
+
+### Activity
+
+`<Activity>` arrived in React Native 0.83 with React 19.2. It hides part of the tree without unmounting it.
+
+```tsx title="tabs.tsx"
+<Activity mode={tab === "feed" ? "visible" : "hidden"}>
+  <FeedScreen />
+</Activity>
+```
+
+When hidden, React Native gives the children's views `display: 'none'`, so they take no space and don't show, and React runs their effects' cleanup. Their state is kept, and they still re-render at the lowest priority when their props change. When shown again, their effects run again with the state they had. That makes it useful for keeping a tab's scroll position and form input, or for rendering a screen in the background before the user opens it.
+
+## Common pitfalls
+
+### Typing in a text input lags or jumps
+
+The `TextInput`'s value is set inside `startTransition`. React treats the input's own state as something that can wait, so characters show late, and fast typing can lose or reorder them.
+
+**Keep the input's value in urgent state. Put only the expensive state derived from it in the transition, or read it through `useDeferredValue`.**
+
+### The screen still freezes during a transition
+
+React only pauses between components. One component that does a slow calculation, or a commit and mount with thousands of views, blocks the threads the same way it would without a transition.
+
+**Make the slow component cheaper: memoize the calculation, move it out of render, or render fewer items with a virtualized list.** [What a Render Costs](/docs/rendering-and-state/render-cost) covers where render time goes.
+
+### A spinner flashes over content that was already on screen
+
+Switching a tab or a filter makes a component suspend, and the update wasn't a transition, so React hides the content and shows the fallback.
+
+**Make the update that switches a transition, so the old content stays until the new content is ready.** Use `isPending` for a small hint if the wait is noticeable.
+
+### A transition behaves like a normal update
+
+The state lives in an external store read with `useSyncExternalStore`, which many state libraries use under the hood. If the store changes while a transition renders, React can't show a consistent tree from it, so it redoes the update as a normal, blocking one.
+
+**Keep state that should transition in React state, with `useState` or `useReducer`, or check whether the library supports transitions.**
+
+### State set after an `await` updates right away
+
+An async function passed to `startTransition` sets state after an `await`. React only marks updates made synchronously inside the callback, so updates after the `await` are normal ones. The React docs call this a known limitation.
+
+**Wrap the state updates after each `await` in another `startTransition`.**
+
+<WhatThisReplaced>
+
+On the old architecture, the [Paper renderer](/docs/history/paper-renderer) created native views during render, so React Native ran React in a mode where every update rendered to the end and none of these features worked. React 18 arrived in React Native 0.69 with concurrent features for the New Architecture only. The [Timeline](/docs/history/timeline) has the dates.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Fabric" href="/docs/new-architecture/fabric" description="The renderer whose new trees make paused renders possible." />
+  <Card title="The Paper Renderer" href="/docs/history/paper-renderer" description="Why the old renderer couldn't render concurrently." />
+  <Card title="What a Render Costs" href="/docs/rendering-and-state/render-cost" description="Where render time goes, and how to spend less of it." />
+  <Card title="Threads" href="/docs/foundations/threads" description="Why urgent and non-urgent work share one JavaScript thread." />
+</Cards>
+
+## Sources
+
+- [React Native 0.69](https://reactnative.dev/blog/2022/06/21/version-069), React Native blog (React 18, concurrent features on the New Architecture only)
+- [About the New Architecture](https://reactnative.dev/architecture/landing-page), React Native docs (concurrent renderer and features)
+- [React Native 0.83](https://reactnative.dev/blog/2025/12/10/react-native-0.83), React Native blog (React 19.2 and `<Activity>`)
+- [useTransition](https://react.dev/reference/react/useTransition), [useDeferredValue](https://react.dev/reference/react/useDeferredValue), [Suspense](https://react.dev/reference/react/Suspense), [useSyncExternalStore](https://react.dev/reference/react/useSyncExternalStore) and [Activity](https://react.dev/reference/react/Activity), React docs
+- [RuntimeScheduler_Modern.cpp](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/renderer/runtimescheduler/RuntimeScheduler_Modern.cpp) and the [event loop docs](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/renderer/runtimescheduler/__docs__/README.md), React Native source (when React yields)
+- [SchedulerNative.js](https://github.com/facebook/react/blob/main/packages/scheduler/src/forks/SchedulerNative.js), [ReactFiberWorkLoop.js](https://github.com/facebook/react/blob/main/packages/react-reconciler/src/ReactFiberWorkLoop.js) and [ReactFiberConfigFabric.js](https://github.com/facebook/react/blob/main/packages/react-native-renderer/src/ReactFiberConfigFabric.js), React source (the native scheduler, the work loop, event priorities and hidden instances)
+- [ReactNativeHostConfig.js at v18.3.1](https://github.com/facebook/react/blob/v18.3.1/packages/react-native-renderer/src/ReactNativeHostConfig.js), React source (Paper creating native views during render)

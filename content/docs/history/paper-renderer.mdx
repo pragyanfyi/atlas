@@ -115,7 +115,7 @@ Old code measures after the first frame, with `onLayout` plus `setState`, or wit
 
 On an app still running the old architecture, `startTransition` and `useTransition` don't keep the screen responsive, and Suspense works only in its limited form, because Paper can't render concurrently.
 
-**Move the app to the New Architecture, which is the only option from React Native 0.82.** Concurrent features also need every native component on screen to support Fabric, not just run through the interop layer.
+**Move the app to the New Architecture, which is the only option from React Native 0.82.** [Concurrent Features](/docs/new-architecture/concurrent-features) covers how to use them once it's on.
 
 ### An old native view component behaves oddly
 
