@@ -2,3 +2,228 @@
 title: "TurboModules"
 description: "How native modules load lazily, and what that changes."
 ---
+
+A TurboModule is a native module on the New Architecture: a piece of native code, written in Objective-C++, Kotlin, Java or C++, that JavaScript calls through [JSI](/docs/new-architecture/jsi). Each one starts from a typed spec in TypeScript or Flow, and React Native creates it the first time JavaScript asks for it.
+
+Most native features you use from JavaScript reach you this way: a library's storage, haptics or device info calls are usually a TurboModule underneath.
+
+<Rule>A TurboModule is created the first time JavaScript asks for it and called directly through JSI, so an unused module costs nothing at startup and a method that returns a value runs right away on the JavaScript thread.</Rule>
+
+<HelpsToKnow>
+
+- [Native Code in Your App](/docs/foundations/native-code): the two halves of an app, and why native code needs a new build.
+- [JSI](/docs/new-architecture/jsi): how JavaScript calls C++ directly, and why a synchronous call holds the JavaScript thread.
+- [Threads](/docs/foundations/threads): the JavaScript thread, the main thread, and what each one runs.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Before TurboModules, native code reached JavaScript as [legacy native modules](/docs/history/legacy-native-modules), and they had three costs:
+
+- **Every module was set up at launch.** Startup grew with every library you added, even ones only used on a settings screen.
+- **Nothing was checked until a call ran.** Methods and their argument types were read from the native code while the app ran, so a call that didn't match built fine and failed later.
+- **Every call was a message.** Calls crossed [the bridge](/docs/history/the-bridge) as copied data, and an answer could only come back later, in a callback.
+
+TurboModules change all three. A module is created on first use. Its methods come from a typed spec that is turned into native interfaces at build time. And a call goes straight through JSI, so a method can hand back a value in the same line of code.
+
+## When you don't need this
+
+If you only use libraries, you don't write TurboModules. You call the JavaScript functions a library exports, and the module behind them is its business.
+
+If you write native code for your own app, the [Expo Modules API](/docs/expo/expo-modules-api) is the other way to do it. You write Swift or Kotlin without a spec file, and it handles the JSI side. This page still helps you predict how such code behaves, because the same ideas apply: when it's created, and which thread each call runs on.
+
+Read on when you write a TurboModule, debug a library's native calls, or want to know why a native call froze the screen or arrived late.
+
+## How it works
+
+### The spec
+
+A TurboModule starts as a TypeScript or Flow file that lists its methods and their types. The file name must start with `Native`, or Codegen ignores it.
+
+```ts title="specs/NativeToast.ts"
+import type { TurboModule } from "react-native";
+import { TurboModuleRegistry } from "react-native";
+
+export interface Spec extends TurboModule {
+  show(message: string, duration: number): void;
+  isShowing(): boolean;
+  loadHistory(): Promise<string[]>;
+}
+
+export default TurboModuleRegistry.getEnforcing<Spec>("NativeToast");
+```
+
+The spec is the one description of the module that both sides agree on. TypeScript checks your JavaScript calls against it, and at build time [Codegen](/docs/new-architecture/codegen) turns it into a native interface for each platform plus the C++ glue that connects that interface to JSI. A native class that doesn't match the interface fails to compile.
+
+The return type does more than describe the value. It decides how the call runs, which [Which thread a method runs on](#which-thread-a-method-runs-on) covers below.
+
+### The native side
+
+On iOS, the module is an Objective-C++ class that adopts the protocol Codegen generated, and hands React Native the generated C++ glue:
+
+```objc title="RCTNativeToast.mm"
+@interface RCTNativeToast : NSObject <NativeToastSpec>
+@end
+
+@implementation RCTNativeToast
+
++ (NSString *)moduleName { return @"NativeToast"; }
+
+- (void)show:(NSString *)message duration:(double)duration {
+  // show the toast
+}
+
+- (NSNumber *)isShowing { return @NO; }
+
+// loadHistory:reject: omitted
+
+- (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:
+    (const facebook::react::ObjCTurboModule::InitParams &)params {
+  return std::make_shared<facebook::react::NativeToastSpecJSI>(params);
+}
+
+@end
+```
+
+Because the glue is C++, the class itself is Objective-C++. Code written in Swift sits behind a small Objective-C++ class like this one.
+
+On Android, the module extends the abstract class Codegen generated, so the compiler checks every method against the spec:
+
+```kotlin title="NativeToastModule.kt"
+class NativeToastModule(context: ReactApplicationContext) : NativeToastSpec(context) {
+  override fun getName() = NAME
+
+  override fun show(message: String, duration: Double) {
+    // show the toast
+  }
+
+  override fun isShowing(): Boolean = false
+
+  override fun loadHistory(promise: Promise) {
+    promise.resolve(Arguments.createArray())
+  }
+
+  companion object { const val NAME = "NativeToast" }
+}
+```
+
+A package tells React Native the module exists and how to make it. It doesn't make it up front: `getModule` is only called when JavaScript asks for that name.
+
+```kotlin title="NativeToastPackage.kt"
+class NativeToastPackage : BaseReactPackage() {
+  override fun getModule(
+    name: String,
+    context: ReactApplicationContext,
+  ): NativeModule? =
+    if (name == NativeToastModule.NAME) NativeToastModule(context) else null
+
+  // getReactModuleInfoProvider() omitted: it lists the module's name and flags
+}
+```
+
+In a library, [autolinking](/docs/foundations/native-code#autolinking) registers the package and the iOS class for you.
+
+### Created on first use
+
+At launch, React Native knows which TurboModules the app contains, but creates none of them. A module is created the first time JavaScript looks it up by name:
+
+1. JavaScript calls `TurboModuleRegistry.getEnforcing("NativeToast")`.
+2. React Native checks whether it has made `NativeToast` already. If not, it creates the native object, then wraps it in a JSI host object that JavaScript can call.
+3. It keeps that object. Every later lookup gets the same one.
+
+<Diagram
+  name="new-architecture/turbomodules/created-on-first-use"
+  alt="Two swimlanes. On the main thread, the app launches and the first screen appears, with a note: no modules created yet. On the JavaScript thread, load and run the bundle leads up to the first screen. Later, when the settings screen first renders, Toast.show('Hi') leads to a green box: first lookup, NativeToast is created and kept. Below, the modules in the app: Toast, Camera and Analytics in green, created on first use; Maps, Share and Payments in dashed grey, never used, never created. Caption: nothing is created at launch. Each module is created the first time JavaScript looks it up, then kept. A module the user never reaches never costs anything."
+/>
+
+The lookup usually sits at the bottom of the spec file, so "first use" means the first time that file's code runs. Metro's inline requires delay that until the code that imports it first runs, which is often when the screen using it first renders. [Native Code in Your App](/docs/foundations/native-code#why-native-changes-need-a-new-build) covers what happens when the lookup finds nothing.
+
+The module is created on the thread that looked it up, so usually the JavaScript thread, and JavaScript waits while it's made. On iOS there's one exception, carried over from [legacy modules](/docs/history/legacy-native-modules#what-startup-paid-for): a module that has its own `init` or exports constants is created on the main thread, with the JavaScript thread waiting, unless its `requiresMainQueueSetup` returns `NO`.
+
+A module that really must exist at launch can ask for it. On Android, it sets `needsEagerInit` in its package's module info, and React Native creates it during startup. Few modules need this, and each one that does adds back to startup time.
+
+## Which thread a method runs on
+
+A TurboModule method runs in one of two ways, and its return type in the spec picks which:
+
+| Return type in the spec | How the call runs | Where it runs |
+| --- | --- | --- |
+| A value: `boolean`, `number`, `string`, an object, an array | Synchronously. JavaScript waits for the answer. | The JavaScript thread |
+| `void` | Asynchronously. JavaScript carries on straight away. | The module's thread, later |
+| `Promise<T>` | Asynchronously. JavaScript gets a Promise straight away. | The module's thread, later, then the result is queued back to the JavaScript thread |
+
+<Diagram
+  name="new-architecture/turbomodules/where-each-call-runs"
+  alt="Two swimlanes. On the JavaScript thread, isShowing(), which returns a boolean, leads to a green box in the same lane: runs here, now, JavaScript waits. show('Hi', 2000), which returns void, is queued down to the module thread, where show runs later, while JavaScript moves on. loadHistory(), which returns a Promise, is queued down to the module thread, which loads the history and then resolves, and the result is queued back up to the JavaScript thread, where the Promise resolves. The module thread is the module's method queue on iOS and the native_modules thread on Android. Caption: a method that returns a value runs on the JavaScript thread while JavaScript waits. A void or Promise method is queued to the module's thread, and JavaScript carries on."
+/>
+
+"The module's thread" differs by platform:
+
+- **On iOS**, a module can name its own dispatch queue with `methodQueue`, for example the main queue for UIKit work. A module that doesn't name one shares a single serial queue with every other such TurboModule.
+- **On Android**, every module's asynchronous calls share one background thread, `native_modules`.
+
+A synchronous method ignores all of this. It runs on the JavaScript thread even when the module asked for the main queue, because the caller is waiting on that thread for the answer. So a method that returns a value should do quick work that is safe on any thread. [JSI](/docs/new-architecture/jsi#sync-for-quick-work-async-for-slow-work) covers why slow work belongs behind a Promise.
+
+## Modules written in C++
+
+A TurboModule can also be written entirely in C++. Its spec is the same kind of file, Codegen generates a C++ base class to extend, and the one implementation runs on both platforms with no Objective-C or Kotlin layer. That suits logic you want to share, like parsing or maths, or an existing C++ library you want to expose.
+
+A C++ module's methods are called on the JavaScript thread. There's no method queue to fall back on, so a method that does slow work has to start its own background work and resolve its Promise back on the JavaScript thread. The [Pure C++ Turbo Native Modules](https://reactnative.dev/docs/the-new-architecture/pure-cxx-modules) guide covers the setup.
+
+## Common pitfalls
+
+### A method that returns a value freezes the screen
+
+A method that returns a plain value runs on the JavaScript thread, and JavaScript waits for it. If it reads a file, queries a database or decodes data, every tap and render waits too. It's easy to miss, because in JavaScript it looks like a cheap property read.
+
+**Return a `Promise` from any method that might take more than a moment, and do the work on the module's thread.**
+
+### A synchronous method touches UIKit and crashes or warns
+
+On iOS, setting `methodQueue` to the main queue only moves asynchronous calls. A method that returns a value still runs on the JavaScript thread, so if it reads or changes a view, it does so off the main thread. Xcode's Main Thread Checker flags it, and in the worst case it crashes.
+
+**Make methods that touch UI return `void` or a `Promise`, so they run on the main queue you asked for.** If one must stay synchronous, keep it to values that are safe to read from any thread.
+
+### One slow method delays other modules' calls
+
+Asynchronous calls share a thread: all modules share `native_modules` on Android, and modules without their own `methodQueue` share one queue on iOS. A method that blocks that thread for a second holds up every other module's queued calls for that second, including ones from unrelated libraries.
+
+**Move long work off the shared thread: give the module its own queue on iOS, and hand the work to your own executor or coroutine on Android, then resolve the Promise when it's done.**
+
+### The first call to a module is slow
+
+Lazy creation moves a module's setup cost from launch to its first lookup. If `init` loads a large file or opens a database, that work now runs on the JavaScript thread, or on the main thread for an iOS module that needs main queue setup, the first time a screen uses the module.
+
+**Keep a module's creation cheap and do heavy setup on first real need, off the JavaScript thread.** If it really must be ready at launch, mark it for eager creation, knowing it adds to startup.
+
+### "could not be found" after a library update
+
+`TurboModuleRegistry.getEnforcing(...): 'NativeToast' could not be found` means the JavaScript asks for a module the installed binary doesn't contain. Usually the library's JavaScript changed but the app wasn't rebuilt, or an over-the-air update shipped JavaScript that expects newer native code.
+
+**Rebuild the app after adding or updating a library with native code.** [Native Code in Your App](/docs/foundations/native-code#could-not-be-found-after-installing-a-library) covers the causes.
+
+<WhatThisReplaced>
+
+TurboModules replaced [legacy native modules](/docs/history/legacy-native-modules), which were registered at launch, described only at runtime, and called as copied messages over [the bridge](/docs/history/the-bridge). TurboModules have been the default since React Native 0.76. Legacy modules still run on the New Architecture through the [interop layer](/docs/new-architecture/interop-layers), keeping their callbacks and untyped methods.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="JSI" href="/docs/new-architecture/jsi" description="The direct calls every TurboModule method goes through." />
+  <Card title="Native Code in Your App" href="/docs/foundations/native-code" description="Why a module only exists in builds that include its native code." />
+  <Card title="Legacy Native Modules" href="/docs/history/legacy-native-modules" description="The eager, untyped modules TurboModules replaced." />
+  <Card title="Interop Layers" href="/docs/new-architecture/interop-layers" description="How old modules still run on the New Architecture." />
+</Cards>
+
+## Sources
+
+- [Turbo Native Modules: Introduction](https://reactnative.dev/docs/turbo-native-modules-introduction), React Native docs
+- [Turbo Native Modules: Android](https://reactnative.dev/docs/turbo-native-modules-android) and [iOS](https://reactnative.dev/docs/turbo-native-modules-ios), React Native docs
+- [Pure C++ Turbo Native Modules](https://reactnative.dev/docs/the-new-architecture/pure-cxx-modules), React Native docs
+- [Appendix: type mapping](https://reactnative.dev/docs/appendix), React Native docs
+- [TurboModuleRegistry.js](https://github.com/facebook/react-native/blob/main/packages/react-native/Libraries/TurboModule/TurboModuleRegistry.js) and [TurboModuleBinding.cpp](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/nativemodule/core/ReactCommon/TurboModuleBinding.cpp), React Native source (lookup and caching)
+- [RCTTurboModuleManager.mm](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/nativemodule/core/platform/ios/ReactCommon/RCTTurboModuleManager.mm) and [RCTTurboModule.mm](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/nativemodule/core/platform/ios/ReactCommon/RCTTurboModule.mm), React Native source (iOS creation, method queues, sync and async calls)
+- [TurboModuleManager.kt](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/internal/turbomodule/core/TurboModuleManager.kt), [ReactInstance.kt](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/runtime/ReactInstance.kt) and [JavaTurboModule.cpp](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/nativemodule/core/platform/android/ReactCommon/JavaTurboModule.cpp), React Native source (Android creation, eager modules, sync and async calls)
