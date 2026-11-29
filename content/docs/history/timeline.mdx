@@ -2,3 +2,153 @@
 title: "Timeline"
 description: "When each piece of the New Architecture landed, became the default, and replaced the old one."
 ---
+
+The timeline of React Native's architecture runs from its first release in 2015 to today. The old architecture was the only one for seven years. Then the New Architecture replaced it piece by piece, over a series of releases, with each piece passing through the same three stages: something you could opt into, then the default, then the only option.
+
+This page lists those releases with their dates. It's the place to check when you want to know what a given React Native version runs on, or how old a piece of advice is.
+
+<Rule>Each piece of the New Architecture was opt-in first, then the default, then the only option, so the React Native version an app runs on tells you which architecture it actually uses.</Rule>
+
+<HelpsToKnow>
+
+- [The Original Architecture](/docs/history): the design the New Architecture replaced.
+- [How the Pieces Connect](/docs/new-architecture): JSI, Fabric, TurboModules and Codegen, and how they fit together.
+
+</HelpsToKnow>
+
+## Why it exists
+
+The move took years, and a lot of what's written about React Native was written partway through it. A blog post from 2021, a library README from 2023 and a Stack Overflow answer from 2024 can each describe a different architecture without saying so. Knowing which release changed what lets you tell whether a piece of advice still applies to your app.
+
+It matters for libraries too. A library that hasn't been updated since before 0.68 was written for the bridge. Whether it still works depends on which stage your React Native version is in.
+
+## When you don't need this
+
+If you're starting a new app on a current React Native or Expo version, you're on the New Architecture and there's nothing to choose. Read this page when you're maintaining an older app, judging an old library, or reading advice and want to know which architecture it was written for.
+
+## How it works
+
+Every piece of the New Architecture went through three stages. In the first, it shipped turned off, and apps could opt in to try it. In the second, it was turned on by default, and apps could still opt out. In the third, the opt-out went away.
+
+<Diagram
+  name="history/timeline/three-stages"
+  height={1200}
+  alt="Four boxes in a row, joined by arrows. Grey: old architecture only, 2015 to 0.67. Purple, dashed: opt-in, 0.68, March 2022. Purple: the default, 0.76, October 2024. Purple: the only option, 0.82, October 2025. Below each, a grey dashed box says what the newArchEnabled setting did: no setting yet; off unless you turned it on; on unless you turned it off; ignored, always on. Below those, a green box says what happened to libraries with old-style native code: the only kind there was; blocked the switch until they were updated; ran through interop layers; still run through interop layers. Caption: each piece was opt-in first, then the default, then the only option. The React Native version an app runs tells you which stage it's in."
+/>
+
+For the New Architecture as a whole, the stages line up with three releases:
+
+- **Opt-in, from 0.68 (March 2022).** Fabric and TurboModules shipped behind a setting, `newArchEnabled` on Android and `RCT_NEW_ARCH_ENABLED` on iOS. Apps were on the old architecture unless they turned it on.
+- **The default, from 0.76 (October 2024).** New apps and upgraded apps ran on the New Architecture unless they turned it off. Old libraries kept working through [interop layers](/docs/new-architecture/interop-layers).
+- **The only option, from 0.82 (October 2025).** The setting is ignored. Every app runs on the New Architecture, and old libraries still work only as far as the interop layers carry them.
+
+The pieces didn't all move together, though. [Bridgeless mode](/docs/new-architecture/bridgeless), the interop layers and Hermes each had their own dates.
+
+<Diagram
+  name="history/timeline/piece-by-piece"
+  height={1300}
+  alt="A chart with releases from 0.64 in 2021 to 0.88 in 2026 along the top, and one row per piece. Dashed vertical lines mark 0.68, 0.76 and 0.82. Fabric and TurboModules: opt-in, dashed, from 0.68 to 0.76, then the default to 0.82, then always on. Bridgeless mode: a short dashed trial at 0.73, on with the New Architecture from 0.74, always on from 0.82. Interop layers: one bar from 0.72 to today, labelled old views from 0.72, old modules from 0.73, still in place. Hermes: opt-in on iOS, dashed, from 0.64 to 0.70, the default engine from 0.70 to 0.84, then Hermes V1. Old architecture, in grey: supported until 0.80, frozen, dashed, from 0.80 to 0.82, then can't be turned on. Caption: dashed bars were opt-in or on their way out. Lines mark the three stages: opt-in at 0.68, the default at 0.76, the only option at 0.82. Spaced by release, not by time."
+/>
+
+## The timeline
+
+The dates below come from the React Native blog. Version numbers are the release where a change first shipped.
+
+### Before the rebuild
+
+| When | Version | What changed |
+| --- | --- | --- |
+| 2013 | | Work on React Native starts inside Facebook, built around one bridge that is "asynchronous, serializable, and batched." |
+| March 26, 2015 | | React Native is open-sourced for iOS. |
+| September 14, 2015 | | React Native for Android is open-sourced. |
+| June 14, 2018 | | The team announces "a large-scale rearchitecture" of React Native. |
+| July 17, 2019 | | Hermes is announced, as an engine for React Native on Android. |
+| March 12, 2021 | 0.64 | Hermes can be turned on for iOS, as an opt-in. |
+| 2021 | | The team forms the New Architecture Working Group. |
+
+### Opt-in
+
+| When | Version | What changed |
+| --- | --- | --- |
+| March 30, 2022 | 0.68 | The first release with opt-in support for Fabric and TurboModules. |
+| June 21, 2022 | 0.69 | Ships with React 18. Its concurrent features only work on the New Architecture. Hermes is now bundled with React Native. |
+| September 5, 2022 | 0.70 | Hermes becomes the default JavaScript engine. Codegen gets one shared configuration in `package.json`. |
+| January 12, 2023 | 0.71 | Turning on the New Architecture no longer needs C++ code in your app. |
+| June 21, 2023 | 0.72 | The renderer interop layer lets views written for Paper run on Fabric. The New Architecture is still called experimental. |
+| December 6, 2023 | 0.73 | Bridgeless mode ships as experimental, with an interop layer for old native modules. Remote JavaScript debugging in Chrome is deprecated. |
+| April 22, 2024 | 0.74 | Bridgeless mode becomes the default whenever the New Architecture is on, and the interop layers are extended to cover it. |
+
+### The default
+
+| When | Version | What changed |
+| --- | --- | --- |
+| October 23, 2024 | 0.76 | The New Architecture is turned on by default and declared ready for production. React Native DevTools ships. |
+| April 8, 2025 | 0.79 | Remote JavaScript debugging in Chrome is removed. JavaScriptCore starts moving to a community-maintained package. |
+| June 12, 2025 | 0.80 | The old architecture is frozen: no new fixes or features, and no more testing in releases. React Native DevTools starts showing warnings about it. |
+
+### The only option
+
+| When | Version | What changed |
+| --- | --- | --- |
+| October 8, 2025 | 0.82 | The first release that runs entirely on the New Architecture. The opt-out settings are ignored. Hermes V1 is available as an experimental opt-in. |
+| December 10, 2025 | 0.83 | iOS builds can leave out the old architecture's code, as an experiment. |
+| February 11, 2026 | 0.84 | Hermes V1 becomes the default engine. Old architecture code is left out of iOS builds by default, and the first old classes are removed on Android. |
+| April 7, 2026 | 0.85 | More of the old architecture is removed, including the core of the Android bridge. |
+| August 11, 2026 | 0.87 | TurboModules can no longer be turned off. |
+
+## Where it stands today
+
+As of November 2026, the latest release is 0.88. Every app on 0.82 or later runs on the New Architecture, and each release since 0.84 has removed more of the old one's code. The interop layers are still in place: the 0.82 announcement said they'd stay "for the foreseeable future," and the team has also said they'll be removed in a future release. When that happens, libraries that only support the old architecture will stop working.
+
+Release dates after this are worth checking on the [React Native blog](https://reactnative.dev/blog), since this list only goes as far as the time of writing. [Versions in the Wild](/docs/shipping/versions-in-the-wild) covers what this means for apps people actually have installed.
+
+## Common pitfalls
+
+### Advice you found doesn't match what your app does
+
+Much of what's written about React Native performance and native modules describes the bridge: batching calls, avoiding big messages, waiting on callbacks. On 0.82 or later, none of that machinery exists, and many of the fixes it suggests no longer do anything.
+
+**Check the date of the advice against this timeline, and treat anything from before 0.76 as written for the old architecture unless it says otherwise.**
+
+### Turning the New Architecture off has no effect
+
+On 0.82 and later, `newArchEnabled=false` on Android and `RCT_NEW_ARCH_ENABLED=0` on iOS are ignored. An app that relied on opting out to keep an old library working gets the New Architecture anyway after upgrading.
+
+**Before upgrading past 0.81, check every native library for New Architecture support, and update or replace the ones that only work through interop.** [Upgrading](/docs/shipping/upgrading) covers how to plan the jump.
+
+### An old library works now, but may not later
+
+A library written for the old architecture can still run, because the interop layers translate it. That's a compatibility path, not support, and it already has limits, like no access to concurrent features. The team has said the interop layers will be removed eventually.
+
+**Treat a library that only works through interop as a dependency to replace, and prefer libraries that list New Architecture support.** [Interop Layers](/docs/new-architecture/interop-layers) covers what they can and can't carry.
+
+## Related
+
+<Cards>
+  <Card title="Why It Was Rebuilt" href="/docs/history/why-it-was-rebuilt" description="The limits that forced the rewrite." />
+  <Card title="Interop Layers" href="/docs/new-architecture/interop-layers" description="How old libraries kept running during the move." />
+  <Card title="The JavaScript Engine" href="/docs/foundations/javascript-engine" description="Hermes, and where it stands today." />
+  <Card title="Versions in the Wild" href="/docs/shipping/versions-in-the-wild" description="Which versions apps actually run." />
+</Cards>
+
+## Sources
+
+- [State of React Native 2018](https://reactnative.dev/blog/2018/06/14/state-of-react-native-2018), React Native blog
+- [Hermes](https://reactnative.dev/blog/2019/07/17/hermes), React Native blog
+- [React Native 0.64](https://reactnative.dev/blog/2021/03/12/version-0.64), React Native blog
+- [React Native 0.68](https://reactnative.dev/blog/2022/03/30/version-068), React Native blog
+- [React Native 0.69](https://reactnative.dev/blog/2022/06/21/version-069), React Native blog
+- [React Native 0.70](https://reactnative.dev/blog/2022/09/05/version-070), React Native blog
+- [React Native 0.71](https://reactnative.dev/blog/2023/01/12/version-071), React Native blog
+- [React Native 0.72](https://reactnative.dev/blog/2023/06/21/0.72-metro-package-exports-symlinks), React Native blog
+- [React Native 0.73](https://reactnative.dev/blog/2023/12/06/0.73-debugging-improvements-stable-symlinks), React Native blog
+- [React Native 0.74](https://reactnative.dev/blog/2024/04/22/release-0.74), React Native blog
+- [React Native 0.76](https://reactnative.dev/blog/2024/10/23/release-0.76-new-architecture), React Native blog
+- [The New Architecture is here](https://reactnative.dev/blog/2024/10/23/the-new-architecture-is-here), React Native blog
+- [React Native 0.79](https://reactnative.dev/blog/2025/04/08/react-native-0.79), React Native blog
+- [React Native 0.80](https://reactnative.dev/blog/2025/06/12/react-native-0.80), React Native blog
+- [React Native 0.82](https://reactnative.dev/blog/2025/10/08/react-native-0.82), React Native blog
+- [React Native 0.83](https://reactnative.dev/blog/2025/12/10/react-native-0.83), React Native blog
+- [React Native 0.84](https://reactnative.dev/blog/2026/02/11/react-native-0.84), React Native blog
+- [React Native 0.85](https://reactnative.dev/blog/2026/04/07/react-native-0.85), React Native blog
+- [React Native 0.87](https://reactnative.dev/blog/2026/08/11/react-native-0.87), React Native blog
