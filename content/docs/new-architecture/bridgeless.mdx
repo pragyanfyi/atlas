@@ -2,3 +2,145 @@
 title: "Bridgeless Mode"
 description: "What was left of the bridge, and what removing it means."
 ---
+
+Bridgeless mode is the New Architecture with the bridge removed completely. [Fabric](/docs/new-architecture/fabric) and [TurboModules](/docs/new-architecture/turbomodules) had already moved rendering and native modules onto [JSI](/docs/new-architecture/jsi), but for a few releases the app still started [the bridge](/docs/history/the-bridge) underneath them, because it ran a handful of other jobs. Bridgeless mode moved those jobs too, so the bridge is never created.
+
+It has been on whenever the New Architecture is on since React Native 0.74, and since 0.82 it's the only way an app runs.
+
+<Rule>In bridgeless mode the bridge is never created, so the jobs it still did after Fabric and TurboModules, such as timers, events from native code, error reporting and starting your app, are set up directly in the JavaScript runtime through JSI.</Rule>
+
+<HelpsToKnow>
+
+- [The Bridge](/docs/history/the-bridge): the message queue between JavaScript and native code in the original architecture.
+- [JSI](/docs/new-architecture/jsi): how JavaScript and C++ call each other directly.
+- [Threads](/docs/foundations/threads): the main thread and the JavaScript thread, and what each one runs.
+
+</HelpsToKnow>
+
+## Why it exists
+
+From React Native 0.68 to 0.73, turning on the New Architecture replaced the renderer and the native module system, but not the thing that held the app together. The bridge still loaded your bundle, owned the JavaScript thread, ran timers, delivered events from native code, reported JavaScript errors and started your app's root component. Legacy native modules still went through it too.
+
+So an app on the New Architecture ran two systems at once. Startup set up the bridge and its module registry as well as the new pieces, and some work still crossed the bridge as [copied messages in a queue](/docs/history/the-bridge#how-it-works). The places where the two met were a common source of bugs.
+
+Bridgeless mode moved each remaining job to JSI and stopped creating the bridge. React Native's announcement describes it as removing "all remaining dependencies on the legacy bridge architecture" to improve reliability.
+
+## When you don't need this
+
+If you write JavaScript and use libraries, bridgeless mode changes nothing you write. `setTimeout`, `DeviceEventEmitter` and error screens work the same, and every app on React Native 0.82 or later already runs this way.
+
+Read on if you write native code, maintain a library that reaches for the bridge, or see warnings that mention `RCTBridgeProxy` or `CatalystInstance`.
+
+## How it works
+
+### What the bridge still did
+
+Each job the bridge did after Fabric and TurboModules has a new home in the React Native instance, a C++ object that owns the JavaScript runtime and installs what JavaScript needs into it.
+
+<Diagram
+  name="new-architecture/bridgeless/where-each-job-went"
+  alt="A table with three columns: the job, how the New Architecture did it with the bridge, and how it works bridgeless. Timers: a Timing module fired by a message, now host functions in C++. Events from native code: a message to RCTDeviceEventEmitter, now called on the JavaScript thread through JSI. Error reporting: ExceptionsManager by message, now a C++ handler that's ready before your JavaScript. Starting your app: a runApplication message, now Fabric calls it through JSI. Legacy native modules: bridge modules, now the interop layer through the TurboModule system. Caption: Fabric and TurboModules already used JSI. Bridgeless moved the jobs that were left, so the bridge no longer has to start at all."
+/>
+
+| Job | With the bridge | Bridgeless |
+| --- | --- | --- |
+| Timers | `setTimeout` was JavaScript code that asked a native Timing module to wake it, and the wake-up came back as a bridge message. | `setTimeout`, `setInterval` and `requestAnimationFrame` are [host functions](/docs/new-architecture/jsi#host-functions) written in C++. |
+| Events from native code | Native code sent a message to a JavaScript module such as `RCTDeviceEventEmitter`. | The same JavaScript modules are registered with the instance, and native code calls them through JSI. |
+| Error reporting | JavaScript errors went to a native `ExceptionsManager` module over the bridge. | A C++ error handler catches them, including errors thrown before your JavaScript has finished loading. |
+| Starting your app | Native code sent a `runApplication` message to `AppRegistry`. | Fabric calls `AppRegistry.runApplication` directly when it starts a screen's surface. |
+| Legacy native modules | They were bridge modules. | The [interop layer](/docs/new-architecture/interop-layers) runs them through the TurboModule system. |
+
+One more job moved to build time. With the bridge, JavaScript learned which props each native view accepts by asking the native side while the app ran. Bridgeless, those view configs come from [Codegen](/docs/new-architecture/codegen#what-it-generates) when the bundle is built, and React Native only falls back to asking at runtime for a component that has no spec.
+
+### Starting the app
+
+Without a bridge, startup is one sequence on the JavaScript thread. Your app creates a React host, which creates the instance. The instance creates the JavaScript runtime, installs timers, the error handler, the module system and Fabric's bindings, then runs your bundle.
+
+<Diagram
+  name="new-architecture/bridgeless/startup"
+  alt="Two swimlanes. Main thread: your app creates the React host, which leads down to the JavaScript thread. JavaScript thread: create the JS runtime, install timers, errors, modules and Fabric, run your bundle, then run what waited: events, timers, starting your app. A second box on the main thread, native code sends an event early, has a dashed arrow labelled waits until the bundle has run, pointing to the last step. Caption: nothing runs through a bridge. Calls from native code that arrive early wait, then run in order once your bundle has run."
+/>
+
+Native code can try to call into JavaScript before the bundle has run, for example to send an event while the app is still starting. Those calls aren't dropped. The instance holds them and runs them in order once the bundle has run, and starting your app's root component goes through the same queue.
+
+A call from native code into JavaScript is still asynchronous. It's queued onto the JavaScript thread and runs when that thread gets to it, the same as before. What changed is that nothing is turned into a message and copied: the call reaches JavaScript through JSI.
+
+### Checking for it at runtime
+
+The instance sets a global flag before your bundle runs:
+
+```ts title="bridgeless-check.ts"
+const isBridgeless = global.RN$Bridgeless === true;
+```
+
+React Native's own JavaScript uses this flag to choose between bridge and bridgeless code paths. App code rarely needs it, since every app on 0.82 or later is bridgeless. Libraries that still support older versions check it.
+
+## Where you see it in your project
+
+The native entry points of an app are built around the React host:
+
+- **On Android**, `MainApplication` provides a `reactHost`, created with `getDefaultReactHost` from your list of packages. Older apps had a `ReactNativeHost` and a `ReactInstanceManager` here, which set up the bridge.
+- **On iOS**, the app creates an `RCTReactNativeFactory`, which creates an `RCTHost` and the root view for your app. Older apps created an `RCTBridge`, directly or through `RCTAppDelegate`.
+
+[Native Code in Your App](/docs/foundations/native-code) shows where these files live. With Expo and [Continuous Native Generation](/docs/expo/continuous-native-generation), these files are generated for you, so you only meet them when you write native code by hand.
+
+<UnderTheHood>
+
+Some native code still asks for the bridge object, through `self.bridge` on iOS or `getCatalystInstance()` on Android. Neither exists in bridgeless mode, so React Native hands back a stand-in instead.
+
+On iOS, `RCTBridgeProxy` forwards the calls that still make sense, such as looking up a module, sending an event to JavaScript or reaching a view through `uiManager`. Calls it can't support log an error that starts with `RCTBridgeProxy: Calling [bridge ...]`, and do nothing.
+
+On Android, `getCatalystInstance()` logs `Bridgeless doesn't support CatalystInstance` and returns a stand-in that only supports a few calls, such as calling a JavaScript module. Most of its methods throw `UnsupportedOperationException`. The methods on `ReactContext` itself, like `getJSModule` and `getNativeModule`, work without it.
+
+</UnderTheHood>
+
+## Common pitfalls
+
+### A library logs `RCTBridgeProxy: Calling [bridge ...]`
+
+A library's iOS code calls a bridge method that has no bridgeless equivalent, such as asking for all module classes or reloading through the bridge. The call does nothing, so the feature that depends on it quietly stops working.
+
+**Update the library to a version that supports the New Architecture. In your own code, reach modules, the JavaScript runtime and reloads through the New Architecture's APIs instead of `self.bridge`.**
+
+### Android code crashes with `UnsupportedOperationException`
+
+Native code calls `reactContext.catalystInstance` and then a method like `runJSBundle` or `invokeCallback`. The stand-in returned in bridgeless mode doesn't implement those, so the call throws `Unimplemented method '...'`. Logcat usually shows the `Bridgeless doesn't support CatalystInstance` warning just before.
+
+**Call the method on `ReactContext` instead, for example `reactContext.getJSModule(...)` or `reactContext.getNativeModule(...)`, and drop the `catalystInstance` access.**
+
+### Native view events log a warning about `RCTEventEmitter`
+
+An Android view sends events with `getJSModule(RCTEventEmitter::class.java)`, the bridge-era way. In bridgeless mode this logs that it is "not recommended in the new architecture and will stop working with interop disabled".
+
+**Send view events through the event dispatcher from `UIManagerHelper.getEventDispatcher(...)`, which works on Fabric.**
+
+### Tools that watched bridge traffic show nothing
+
+`MessageQueue.spy` and the debugging tools built on it, which logged every message that crossed the bridge, see nothing. There's no message queue to watch, because calls go through JSI.
+
+**Use [React Native DevTools](/docs/shipping/debugging) to see what your JavaScript does, and native profilers for the native side.**
+
+<WhatThisReplaced>
+
+Bridgeless mode replaced [the bridge](/docs/history/the-bridge) itself. Until React Native 0.73, even an app with the New Architecture turned on started the bridge for timers, events, errors and app startup. Bridgeless mode was experimental in 0.73, became the default with the New Architecture in 0.74, and has been the only option since 0.82. The [Timeline](/docs/history/timeline) has the dates.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="The Bridge" href="/docs/history/the-bridge" description="The message queue that bridgeless mode removed." />
+  <Card title="JSI" href="/docs/new-architecture/jsi" description="The direct calls every remaining job moved to." />
+  <Card title="Interop Layers" href="/docs/new-architecture/interop-layers" description="How legacy modules and views run without the bridge." />
+  <Card title="Native Code in Your App" href="/docs/foundations/native-code" description="The native files where your app creates the React host." />
+</Cards>
+
+## Sources
+
+- [Introducing Bridgeless Mode](https://github.com/reactwg/react-native-new-architecture/discussions/154), React Native New Architecture working group
+- [React Native 0.74: Yoga 3.0, Bridgeless New Architecture, and more](https://reactnative.dev/blog/2024/04/22/release-0.74), React Native blog
+- [ReactInstance.cpp](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/runtime/ReactInstance.cpp), [TimerManager.cpp](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/runtime/TimerManager.cpp) and [BufferedRuntimeExecutor.h](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/runtime/BufferedRuntimeExecutor.h), React Native source (the instance, timers and calls held until the bundle runs)
+- [JsErrorHandler.cpp](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/jserrorhandler/JsErrorHandler.cpp) and [AppRegistryBinding.cpp](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/renderer/uimanager/AppRegistryBinding.cpp), React Native source (error reporting and starting the app)
+- [setUpTimers.js](https://github.com/facebook/react-native/blob/main/packages/react-native/Libraries/Core/setUpTimers.js) and [registerCallableModule.js](https://github.com/facebook/react-native/blob/main/packages/react-native/Libraries/Core/registerCallableModule.js), React Native source (the JavaScript side of `RN$Bridgeless`)
+- [RCTBridgeProxy.mm](https://github.com/facebook/react-native/blob/main/packages/react-native/React/Base/RCTBridgeProxy.mm), [BridgelessReactContext.kt](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/runtime/BridgelessReactContext.kt) and [BridgelessCatalystInstance.kt](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/runtime/BridgelessCatalystInstance.kt), React Native source (the bridge stand-ins)
+- [React Native community template](https://github.com/react-native-community/template), `MainApplication.kt` and `SceneDelegate.swift`
