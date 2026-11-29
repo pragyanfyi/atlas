@@ -2,3 +2,203 @@
 title: "Legacy Native Modules"
 description: "How modules were registered, and why loading them all at startup was slow."
 ---
+
+A legacy native module was a piece of native code, written in Objective-C, Swift, Java or Kotlin, that JavaScript could call through [the bridge](/docs/history/the-bridge) in the original React Native architecture. Each one had a name, a list of methods JavaScript could call, and optionally some constants, and JavaScript found it on the `NativeModules` object.
+
+[TurboModules](/docs/new-architecture/turbomodules) replaced them. Since React Native 0.82 the old architecture no longer runs, but many libraries still contain modules written this way, and they keep working through an interop layer.
+
+<Rule>Legacy native modules were set up when the app started, used or not, and described only while the app ran, so each one added to startup time and a call that didn't match failed only when it ran.</Rule>
+
+<HelpsToKnow>
+
+- [Native Code in Your App](/docs/foundations/native-code): what a native module is and why adding one needs a new build.
+- [The Bridge](/docs/history/the-bridge): how each call crossed as a copied message.
+- [Threads](/docs/foundations/threads): the main thread, the JavaScript thread, and why waiting on one blocks the other.
+
+</HelpsToKnow>
+
+## Why it exists
+
+JavaScript can't open the camera, read the keychain or show a native share sheet on its own. Those live in the platform's own APIs, so React Native needed a way for app and library authors to expose native code to JavaScript.
+
+The design aimed to make that as easy as possible:
+
+- **A few annotations were enough.** You marked a class and its methods, and React Native found them by itself. No interface file, no code generation step.
+- **Both platforms looked the same from JavaScript.** An iOS module and an Android module with the same name and methods were called the same way.
+- **It fit the bridge.** Every method was a message with copyable arguments, so modules needed nothing beyond what the bridge already did.
+
+The cost of "found by itself" was that nothing was known until the app ran: which modules existed, what their methods were, and what arguments they took.
+
+## When you don't need this
+
+If your app is on React Native 0.82 or later and you only write [TurboModules](/docs/new-architecture/turbomodules) or [Expo modules](/docs/expo/expo-modules-api), you won't write one of these. Read this page when a library's native code uses the macros and annotations below, when an old module slows down startup or its first call, or when you want to know why TurboModules are built the way they are.
+
+## How it works
+
+### Registering a module
+
+On iOS, a module was a class marked with `RCT_EXPORT_MODULE`, and each method JavaScript could call was wrapped in `RCT_EXPORT_METHOD`:
+
+```objc title="ToastModule.m"
+@implementation ToastModule
+
+RCT_EXPORT_MODULE(Toast);
+
+RCT_EXPORT_METHOD(show:(NSString *)message duration:(double)duration)
+{
+  // show the toast
+}
+
+@end
+```
+
+`RCT_EXPORT_MODULE` added a hook that ran when the app's binary loaded, before any of your code, and put the class on a global list. So every module compiled into the app registered itself at launch, whether JavaScript would ever use it or not. Swift modules did the same through a small Objective-C file with `RCT_EXTERN_MODULE`.
+
+On Android, a module was a class with `@ReactMethod` on each method, and it had to be listed in a package:
+
+```java title="ToastModule.java"
+public class ToastModule extends ReactContextBaseJavaModule {
+  @Override
+  public String getName() { return "Toast"; }
+
+  @ReactMethod
+  public void show(String message, double duration) {
+    // show the toast
+  }
+}
+```
+
+```java title="ToastPackage.java"
+public class ToastPackage implements ReactPackage {
+  @Override
+  public List<NativeModule> createNativeModules(ReactApplicationContext context) {
+    return Arrays.asList(new ToastModule(context));
+  }
+  // createViewManagers() omitted
+}
+```
+
+The app listed every package in `MainApplication`, by hand at first and later through [autolinking](/docs/foundations/native-code).
+
+### Finding the methods
+
+Neither platform had a description of a module's methods written down anywhere. React Native read them from the compiled code while the app ran:
+
+- **On iOS**, `RCT_EXPORT_METHOD` left behind a specially named method on the class. React Native listed the class's methods, picked out those names, and parsed each method's Objective-C signature to learn its argument types.
+- **On Android**, React Native used Java reflection to find every method marked `@ReactMethod` and read its parameter types.
+
+JavaScript got the result the first time it touched the module: a list of method names to call, plus the module's constants. From JavaScript, a module was untyped:
+
+```ts title="Calling a legacy module"
+import { NativeModules } from "react-native";
+
+const { Toast } = NativeModules; // typed as any
+Toast.show("Hi", 2000);
+```
+
+Libraries usually wrapped this in a JavaScript file with hand-written types. Those types were a promise, not a check: nothing compared them with the native code.
+
+## What startup paid for
+
+Startup was where legacy modules cost the most, and the two platforms paid in different ways.
+
+- **Android created every module up front.** As React Native started, it called `createNativeModules` on every package, which built every module object in the app before any JavaScript ran. A package could opt into lazy creation, but most third-party packages didn't.
+- **iOS registered every module at launch, and created some.** Most modules were only created when first used. But a module that exported constants or had its own `init` was assumed to need the main thread, so React Native created it on the main thread during startup, while the bundle loaded.
+
+<Diagram
+  name="history/legacy-native-modules/startup"
+  alt="Two swimlanes: main thread and JavaScript thread. On the main thread, the app launches, then every module in the app is created, then the first screen appears. An arrow goes from module creation down to load and run the bundle on the JavaScript thread, and from there up to the first screen. Below, a row of modules created before the first screen: Toast, Camera and Analytics in green, used; Maps, Share and Payments in red, never used. Caption: on Android, every module in every package was created as React Native started. On iOS, every module class was registered at launch, and some were created then too."
+/>
+
+Each module was small, but an app with dozens of libraries had dozens of modules, and most of them weren't needed for the first screen. So startup time grew with every library you added, even ones only used on a settings screen.
+
+### Constants
+
+A module could hand JavaScript fixed values, like a version string or a list of supported formats, through `constantsToExport` on iOS or `getConstants` on Android. React Native collected them once, when JavaScript first asked for the module, and JavaScript waited until they were ready.
+
+That made constants the one synchronous part of a legacy module. A module that did real work to build its constants, like reading from disk, held up whatever first touched it.
+
+<UnderTheHood title="the main queue warning">
+
+On iOS, a module could say whether it needed the main thread by implementing `requiresMainQueueSetup`. If it didn't say, and it had constants or its own `init`, React Native assumed it did and printed:
+
+```txt title="Xcode console"
+Module ToastModule requires main queue setup since it overrides `constantsToExport`
+but doesn't implement `requiresMainQueueSetup`. In a future release React Native
+will default to initializing all native modules on a background thread unless
+explicitly opted-out of.
+```
+
+Returning `NO` let React Native create the module lazily, on a background thread. Returning `YES` was only needed when `init` or the constants touched UIKit.
+
+</UnderTheHood>
+
+## When a call didn't match
+
+Since methods were found at runtime, nothing checked a call when you built the app. JavaScript could call a method that didn't exist, pass too few arguments, or pass a string where native code expected a number, and the build would still succeed.
+
+The mismatch showed up when the call reached native code. React Native looked up the method, counted the arguments, and converted each one to its native type. In development, a wrong count or an argument it couldn't convert became an error or a red screen. Some conversions failed quietly and passed a wrong value instead.
+
+<Diagram
+  name="history/legacy-native-modules/a-wrong-call"
+  alt="Four swimlanes: when you build, JavaScript thread, the bridge, and native modules thread. When you build, a grey box says the build succeeds: nothing compares the JavaScript call with the native method it names. On the JavaScript thread, Toast.show('Hi') is called, while native now expects message and duration. On the bridge, it is copied as data: ['Hi']. On the native modules thread, React Native finds Toast.show and counts and converts the arguments, which leads to a red box: error, only now: Toast.show was called with 1 arguments but expects 2. Caption: methods and their argument types were read from the native code while the app ran, so a call that didn't match built fine and failed only when that line ran."
+/>
+
+The most common cause was JavaScript and native code from different versions, for example after updating a library's JavaScript without rebuilding the app. React Native's own error message said as much: the native code and JavaScript code were out of sync.
+
+## Which thread a module ran on
+
+Every method call ran later, on a background thread, and answered through a callback or a Promise. [The Bridge](/docs/history/the-bridge) covers how. Which background thread depended on the platform:
+
+| Platform | Where methods ran by default | How to change it |
+| --- | --- | --- |
+| iOS | Each module's own serial queue, named after the module | Return a queue from `methodQueue`, for example the main queue for UIKit work |
+| Android | One shared thread for all modules, `native_modules` | Hand work to another thread yourself |
+
+So on Android, one slow method held up every other module's calls until it finished. On iOS, it held up only its own module.
+
+## What replaced it
+
+[TurboModules](/docs/new-architecture/turbomodules) replaced legacy native modules. Each one starts from a typed spec written in TypeScript or Flow, and [Codegen](/docs/new-architecture/codegen) turns that spec into native interfaces at build time, so a mismatch between JavaScript and native code fails the build instead of the call.
+
+TurboModules are also created lazily, the first time JavaScript asks for them, so a module used only on a settings screen costs nothing at launch. They're called through [JSI](/docs/new-architecture/jsi), so a method can return a value straight away instead of through a callback. Most legacy modules still run through the [interop layer](/docs/new-architecture/interop-layers), but they keep their callbacks, their untyped methods and, on iOS, their main-thread setup rules.
+
+## Common pitfalls
+
+### The first call to an old module freezes the screen for a moment
+
+On iOS, a legacy module that needs main queue setup, whether it says so or React Native infers it, is created on the main thread when JavaScript first asks for it, and its constants are gathered there too. The JavaScript thread waits, and if the main thread is busy, or the module does slow work in `init` or its constants, both stall.
+
+**If you own the module, return `NO` from `requiresMainQueueSetup` unless it really needs UIKit, and keep constants cheap. Better still, move it to a TurboModule.** Otherwise update the library, or pick one that lists New Architecture support.
+
+### A constant never changes
+
+Constants are collected once, when JavaScript first reads the module, and stay the same until the app reloads. Modules that exposed things like the current orientation or locale as constants still show the value from that moment.
+
+**Read values that change through a method or an event, not a constant.**
+
+### A call fails with "was called with 1 arguments but expects 2"
+
+The JavaScript calling a legacy module and the native code inside the app don't match. Usually the library's JavaScript was updated but the app wasn't rebuilt, or an over-the-air update shipped JavaScript that expects newer native code.
+
+**Rebuild the app after updating a library with native code, and only ship an over-the-air update to builds with the same native code.** [Native Code in Your App](/docs/foundations/native-code) covers why.
+
+## Related
+
+<Cards>
+  <Card title="TurboModules" href="/docs/new-architecture/turbomodules" description="Typed, lazily created modules that replaced these." />
+  <Card title="Codegen" href="/docs/new-architecture/codegen" description="How a typed spec turns into native interfaces at build time." />
+  <Card title="Interop Layers" href="/docs/new-architecture/interop-layers" description="How old modules still run on the New Architecture." />
+  <Card title="The Bridge" href="/docs/history/the-bridge" description="The message queue every module call went through." />
+</Cards>
+
+## Sources
+
+- [RCTBridgeModule.h](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/React/Base/RCTBridgeModule.h), React Native source (0.72)
+- [RCTModuleData.mm](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/React/Base/RCTModuleData.mm), React Native source (0.72)
+- [RCTModuleMethod.mm](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/React/Base/RCTModuleMethod.mm), React Native source (0.72)
+- [RCTCxxBridge.mm](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/React/CxxBridge/RCTCxxBridge.mm), React Native source (0.72)
+- [NativeModuleRegistryBuilder.java](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/NativeModuleRegistryBuilder.java), React Native source (0.72)
+- [JavaMethodWrapper.java](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/bridge/JavaMethodWrapper.java), React Native source (0.72)
+- [RCTTurboModuleManager.mm](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/nativemodule/core/platform/ios/ReactCommon/RCTTurboModuleManager.mm), React Native source (main)
+- [React Native 0.82](https://reactnative.dev/blog/2025/10/08/react-native-0.82), React Native blog
