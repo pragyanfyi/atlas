@@ -54,7 +54,7 @@ export interface Spec extends TurboModule {
 export default TurboModuleRegistry.getEnforcing<Spec>("NativeToast");
 ```
 
-The spec is the one description of the module that both sides agree on. TypeScript checks your JavaScript calls against it, and at build time [Codegen](/docs/new-architecture/codegen) turns it into a native interface for each platform plus the C++ glue that connects that interface to JSI. A native class that doesn't match the interface fails to compile.
+The spec is the one description of the module that both sides agree on. TypeScript checks your JavaScript calls against it, and at build time [Codegen](/docs/new-architecture/codegen) turns it into a native interface for each platform plus the C++ glue that connects that interface to JSI. On Android, a native class that doesn't match the interface fails to compile. On iOS the compiler only warns, which [Codegen](/docs/new-architecture/codegen#where-a-mismatch-shows-up) covers.
 
 The return type does more than describe the value. It decides how the call runs, which [Which thread a method runs on](#which-thread-a-method-runs-on) covers below.
 
