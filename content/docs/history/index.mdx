@@ -2,3 +2,103 @@
 title: "The Original Architecture"
 description: "How React Native was designed in 2015, in one picture."
 ---
+
+The original architecture is how React Native worked from its first release until the New Architecture replaced it. Your JavaScript ran on its own thread, native code ran on others, and the two sides shared nothing. Everything that passed between them, from a single tap to a whole screen of view changes, crossed the bridge as a copied message.
+
+React Native was released for iOS in March 2015 and for Android in September 2015, and this design was the only option until the New Architecture arrived as an opt-in in React Native 0.68, in 2022. Since 0.82 it no longer runs at all. But old libraries, old advice and the shape of the New Architecture all come from it, so it's worth knowing as a whole. This page shows the whole design at once. Each piece has its own page.
+
+<Rule>In the original architecture, JavaScript and native code shared nothing and only exchanged copied messages, so every part of the app was built to work without waiting for an answer.</Rule>
+
+<HelpsToKnow>
+
+- [Threads](/docs/foundations/threads): what a thread is, and why work on one delays everything queued behind it.
+- [The Life of a Tap](/docs/foundations): the same app, followed through today's architecture.
+
+</HelpsToKnow>
+
+## The whole design
+
+<Diagram
+  name="history/index/the-whole-design"
+  alt="The original architecture as swimlanes. At the top, on the JavaScript thread, an orange box: your components and React, calling UIManager and NativeModules. Below it, on the bridge, a purple box: a queue of copied messages, sent across in batches. Arrows go down from JavaScript into the queue, and an arrow labelled events comes up from the queue to JavaScript. Below the bridge are three thread lanes side by side, each with a green box. Shadow thread: Paper's shadow tree, laid out by Yoga, reached by an arrow labelled view changes, and sending finished changes to the main thread. Main thread: native views, touches, scrolling, which sends events up to the bridge. Native modules threads: legacy native modules, all set up at launch, reached by an arrow labelled module calls, with a note that every module answered later, through a callback. Caption: JavaScript and native code shared nothing. Every arrow across the bridge was a copied message, and none of them waited for an answer."
+/>
+
+The design had five parts, and each one lived on its own thread or between them.
+
+- **The JavaScript thread** ran your components and React, in a JavaScript engine separate from the native app. It never touched a native view. It described what should change and sent that description across.
+- **[The bridge](/docs/history/the-bridge)** was the only way across. Each call was written down as a message, copied, and sent with others in a batch. Any answer came back later, as another message.
+- **The shadow thread** belonged to [the Paper renderer](/docs/history/paper-renderer). It kept its own copy of the view tree, worked out layout with Yoga, and packed the results into one block of changes.
+- **The main thread** owned the real native views. It applied finished changes from the shadow thread, and it caught touches and scrolls, which it sent to JavaScript as events.
+- **[Legacy native modules](/docs/history/legacy-native-modules)** were the native code JavaScript could call, like the camera or the keychain. They were registered when the app started, ran their methods on background threads, and answered through callbacks.
+
+Every arrow in the picture that crosses the bridge is asynchronous. JavaScript sent a message and moved on, and native code did the same in the other direction. Nothing in the design let one side ask a question and use the answer on the next line.
+
+## Why it was built this way
+
+In 2015, React Native had to run JavaScript next to an app written in Objective-C or Java, on two platforms, without either side being able to freeze the other. Keeping the two sides apart and letting them talk only through messages did all of that with very little machinery. It even let JavaScript run off the phone: remote debugging ran your code in Chrome on your computer and sent the messages over a WebSocket.
+
+The price was that every crossing was asynchronous and every value was copied. [The Bridge](/docs/history/the-bridge) covers those trade-offs in detail.
+
+## One tap, the old way
+
+Following one tap shows how the parts worked together. The example is a like button: tapping it fills a heart.
+
+<Diagram
+  name="history/index/a-tap-the-old-way"
+  alt="Four swimlanes, from top to bottom: main thread, the bridge, JavaScript thread and shadow thread. On the main thread, touch and hit test leads down to the bridge: event copied as a message. That leads down to the JavaScript thread: onPress: setLiked(true), then React renders. An arrow goes back up to the bridge: view changes copied across, and from there down to the shadow thread: Yoga lays out the tree. An arrow goes all the way up to the main thread: apply every change at once, then next frame. Caption: the same round trip as today, with two copied messages and a third thread for layout. Each hop waited for the next thread to be free."
+/>
+
+1. **The finger lands.** The main thread receives the touch and finds which native view is under the finger.
+2. **The event crosses the bridge.** The touch is turned into a message and queued. It waits until the JavaScript thread is free to read it.
+3. **Your handler runs.** `onPress` calls `setLiked(true)` on the JavaScript thread, and React renders the button again.
+4. **The changes cross back.** React's changes become commands to `UIManager`, like "update view 23 with these props". They're copied across the bridge in a batch.
+5. **The shadow thread lays out.** It updates its copy of the tree, runs Yoga, and packs every change into one block.
+6. **The main thread applies it.** All the changes land at once, and the filled heart appears on the next frame.
+
+The trip has the same shape today. [The Life of a Tap](/docs/foundations) follows it on the New Architecture, where the crossings are direct calls through [JSI](/docs/new-architecture/jsi) instead of copied messages, and layout runs as part of the commit, usually on the JavaScript thread, instead of on a thread of its own.
+
+## What it was good at, and where it ran out
+
+The design kept the main thread free. Layout ran elsewhere, JavaScript ran elsewhere, and the main thread only applied finished work, so a slow script couldn't freeze scrolling outright.
+
+It ran out where apps needed answers right away. A gesture driving an animation had to wait for JavaScript and back. JavaScript could only read a view's size after the screen had already changed. One mutable shadow tree left nowhere for React to prepare a second version of the UI. And every module was set up at launch, so startup slowed with every library. [Why It Was Rebuilt](/docs/history/why-it-was-rebuilt) covers each limit, and why none of them could be patched.
+
+## What replaced each piece
+
+| Original piece | Replaced by |
+| --- | --- |
+| [The bridge](/docs/history/the-bridge) | [JSI](/docs/new-architecture/jsi): direct calls that run right away |
+| [The Paper renderer](/docs/history/paper-renderer) and its shadow thread | [Fabric](/docs/new-architecture/fabric): one renderer in C++, shared by both platforms |
+| [Legacy native modules](/docs/history/legacy-native-modules) | [TurboModules](/docs/new-architecture/turbomodules), checked at build time by [Codegen](/docs/new-architecture/codegen) |
+| The bridge starting with the app | [Bridgeless mode](/docs/new-architecture/bridgeless): it never starts |
+
+[Timeline](/docs/history/timeline) has when each one landed, became the default, and became the only option.
+
+## Where you still meet it
+
+The original architecture doesn't run anymore, but it shows up in three places.
+
+- **Old libraries.** A library written for the bridge can still run on the New Architecture through the [interop layers](/docs/new-architecture/interop-layers). It keeps the old habits, like answers through callbacks.
+- **Old advice.** Articles from before React Native 0.76 often assume the bridge. Advice like "keep bridge traffic low" was about costs that no longer exist.
+- **Old names.** APIs like `NativeModules`, `requireNativeComponent`, `scrollEventThrottle` and Animated's `useNativeDriver` were built for this design. Knowing what they worked around tells you what they still do.
+
+## Related
+
+<Cards>
+  <Card title="The Bridge" href="/docs/history/the-bridge" description="How every call became a copied message in a queue." />
+  <Card title="The Paper Renderer" href="/docs/history/paper-renderer" description="How UI updates reached the screen through the shadow thread." />
+  <Card title="Legacy Native Modules" href="/docs/history/legacy-native-modules" description="How modules were registered, and why startup paid for all of them." />
+  <Card title="Why It Was Rebuilt" href="/docs/history/why-it-was-rebuilt" description="The limits that forced a rewrite, and what each one cost apps." />
+  <Card title="Timeline" href="/docs/history/timeline" description="When each piece of the New Architecture landed." />
+  <Card title="How the Pieces Connect" href="/docs/new-architecture" description="The design that replaced this one." />
+</Cards>
+
+## Sources
+
+- [Introducing React Native](https://legacy.reactjs.org/blog/2015/03/26/introducing-react-native.html), React blog
+- [React Native: A year in review](https://engineering.fb.com/2016/04/13/android/react-native-a-year-in-review/), Engineering at Meta
+- [MessageQueue.js](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/Libraries/BatchedBridge/MessageQueue.js), React Native source (0.72)
+- [RCTUIManager.m](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/React/Modules/RCTUIManager.m), React Native source (0.72)
+- [React Native 0.68](https://reactnative.dev/blog/2022/03/30/version-068), React Native blog
+- [The New Architecture is here](https://reactnative.dev/blog/2024/10/23/the-new-architecture-is-here), React Native blog
+- [React Native 0.82](https://reactnative.dev/blog/2025/10/08/react-native-0.82), React Native blog
