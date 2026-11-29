@@ -2,3 +2,142 @@
 title: "The Paper Renderer"
 description: "How UI updates reached the screen through the shadow thread."
 ---
+
+Paper was the renderer in the original React Native architecture: the part that turned what React rendered into real native views. JavaScript sent it view changes as messages over [the bridge](/docs/history/the-bridge). A separate shadow thread kept its own copy of the view tree, worked out the layout, and then handed the finished changes to the main thread.
+
+"Paper" was the team's internal name, and it shows up in React Native's source but rarely in its docs. [Fabric](/docs/new-architecture/fabric) replaced it, and since React Native 0.82 Paper no longer runs.
+
+<Rule>On Paper, JavaScript sent view changes as messages and a separate shadow thread did the layout, so JavaScript only learned where anything was after the screen had already changed.</Rule>
+
+<HelpsToKnow>
+
+- [The Bridge](/docs/history/the-bridge): how every message between JavaScript and native code was queued and copied.
+- [Host Components](/docs/foundations/host-components): which components become native views.
+- [Layout](/docs/foundations/layout): how Yoga turns styles into sizes and positions.
+
+</HelpsToKnow>
+
+## Why it exists
+
+A React Native screen is made of real native views, and those views need sizes and positions. Phones lay views out their own way, but React Native wanted flexbox on both platforms, so it had to compute layout itself, with what became Yoga.
+
+The original design put that work on its own thread:
+
+- **The main thread stayed free.** It only applied finished changes, so working out a big layout didn't stall scrolling or touches.
+- **JavaScript stayed free too.** It sent its changes and moved on to the next thing.
+- **Screens never showed half an update.** All the changes from one batch were applied together in one go, so the user never saw one view updated and its neighbour not yet.
+
+It fit the bridge well: everything was already asynchronous messages, so the renderer was just more messages.
+
+## When you don't need this
+
+If your app is on React Native 0.82 or later and its libraries are up to date, Paper isn't in it. Read this page when you meet old code or advice that assumes it, when an old native view component behaves oddly, or when you want to know why Fabric is built the way it is.
+
+## How it works
+
+Paper kept three copies of your UI, each on its own thread:
+
+| Copy | Lives on | What it is |
+| --- | --- | --- |
+| React's tree | JavaScript thread | Your components and their props |
+| Shadow tree | Shadow thread | One shadow view per native view, holding the styles Yoga needs for layout |
+| Native views | Main thread | The real `UIView` and Android `View` objects on screen |
+
+Keeping them in step was the renderer's whole job.
+
+### JavaScript sent commands
+
+When React rendered, it didn't touch any native views. It sent commands to a native module called `UIManager`, which crossed the bridge like any other module call. Every view was known by a number, its tag, which JavaScript picked:
+
+```ts title="What a render sent on Paper (simplified)"
+UIManager.createView(41, "RCTView", 1, { backgroundColor: "red" });
+UIManager.updateView(23, "RCTText", { numberOfLines: 2 });
+UIManager.manageChildren(7, /* moves, adds and removes, as tags */);
+```
+
+### The shadow thread did layout
+
+On iOS, `UIManager` ran on a dedicated queue named the shadow queue. On Android, the same work ran on the native modules thread. Either way, it was a background thread.
+
+Each command updated the shadow tree there. When the batch finished, the shadow thread ran Yoga over the tree, packed every resulting change (views created, props set, frames moved) into one block, and sent that block to the main thread, which applied it all at once.
+
+<Diagram
+  name="history/paper-renderer/one-update"
+  alt="Four swimlanes: JavaScript thread, the bridge, shadow thread and main thread. On the JavaScript thread, React renders, then sends UIManager commands like createView(41, 'RCTView', ...) and updateView(23, {...}). The batch is copied across the bridge. On the shadow thread, the shadow views are updated, Yoga computes layout, and every change is packaged into one block. On the main thread, the block is applied: views created, moved, updated. Caption: layout ran on its own thread, so neither JavaScript nor the main thread did it. The main thread only applied finished changes, all at once."
+/>
+
+### Layout came back as events
+
+Since layout happened on another thread, JavaScript learned the result later. A view's `onLayout` was an event sent back over the bridge after the shadow thread had finished, so the frame with the new layout had usually been drawn by then.
+
+## Reading layout from JavaScript
+
+On Paper, JavaScript had no way to read a view's size or position in the same line of code. `ref.measure(callback)` sent a message to `UIManager`, which waited until after the next layout, read the view's frame on the main thread, and sent the numbers back as a callback.
+
+That made anything positioned by measuring take at least two renders: one at a guess, and one after the answer arrived. A tooltip placed next to a button often appeared in the wrong place for a frame and then jumped.
+
+<Diagram
+  name="history/paper-renderer/measuring-a-view"
+  alt="Three swimlanes: JavaScript thread, the bridge and main thread. On the JavaScript thread, the tooltip is rendered at a guess, and frame 1 on the main thread shows the tooltip in the wrong place, in red. JavaScript then calls measure(anchor), the request is copied across the bridge, and after layout the main thread reads the view's frame. The result is copied back, a callback on the JavaScript thread sets the position and renders again, and frame 2 or later shows the tooltip in the right place. Caption: JavaScript couldn't read layout in the same line of code. It asked, waited for a callback, and rendered again, so users saw the first guess."
+/>
+
+`useLayoutEffect` existed, but it didn't help here: it ran right after React queued its commands, before they had even crossed the bridge, so there was no layout yet to read.
+
+## Two renderers, not one
+
+Paper wasn't one renderer. It was two, written separately: one in Objective-C for iOS and one in Java for Android. They followed the same design but didn't share code, so a fix on one platform didn't fix the other, and small differences in behaviour were common.
+
+One visible difference: Android's Paper already removed views that only affected layout and drew nothing, while iOS kept every view. [Host Components](/docs/foundations/host-components) covers view flattening, which Fabric now does on both platforms.
+
+Native view components were written against Paper too. Each one had a view manager (`RCTViewManager` on iOS, `ViewManager` on Android) that created the view and listed its props, and JavaScript found it by name with `requireNativeComponent`.
+
+## Why React couldn't do more
+
+The shadow tree was one mutable tree, changed in place by every command. There was only ever one version of the UI, the one being built.
+
+That ruled out React 18's concurrent features, like transitions and full Suspense. Those need React to prepare a new version of the UI in the background, pause it, or throw it away, while the current one stays on screen. With only one tree, there was nowhere to prepare it. React Native turned React 18 on by default in 0.69, but on Paper only its non-concurrent parts worked.
+
+## What replaced it
+
+[Fabric](/docs/new-architecture/fabric) replaced Paper. Its core is one renderer written in C++ and shared by both platforms, and it talks to JavaScript through [JSI](/docs/new-architecture/jsi) instead of the bridge.
+
+Fabric's shadow tree is immutable: each update makes a new version, and the old one stays intact until the new one is committed. That's what allows [concurrent features](/docs/new-architecture/concurrent-features). Layout also runs as part of the commit, usually on the JavaScript thread, so JavaScript can read a view's layout in `useLayoutEffect` and fix a position before the screen ever shows it. [Layout](/docs/foundations/layout) covers how.
+
+## Common pitfalls
+
+### A tooltip or popover flashes in the wrong place
+
+Old code measures after the first frame, with `onLayout` plus `setState`, or with `measure` inside a `setTimeout`. That was the only option on Paper, and it still produces a frame at the wrong position.
+
+**On the New Architecture, read layout in `useLayoutEffect`, for example with `ref.current.getBoundingClientRect()`, and set the position there.** The screen then shows only the corrected position.
+
+### Transitions or Suspense change nothing
+
+On an app still running the old architecture, `startTransition` and `useTransition` don't keep the screen responsive, and Suspense works only in its limited form, because Paper can't render concurrently.
+
+**Move the app to the New Architecture, which is the only option from React Native 0.82.** Concurrent features also need every native component on screen to support Fabric, not just run through the interop layer.
+
+### An old native view component behaves oddly
+
+A view component written for Paper can still run on Fabric through the interop layer. It usually works, but it keeps Paper's habits, like commands sent with `UIManager.dispatchViewManagerCommand`, and anything that reached into Paper's shadow views isn't supported.
+
+**Update the library, or pick one that lists New Architecture support.** [Interop Layers](/docs/new-architecture/interop-layers) covers what the layer can and can't do.
+
+## Related
+
+<Cards>
+  <Card title="Fabric" href="/docs/new-architecture/fabric" description="The renderer that replaced Paper." />
+  <Card title="Layout" href="/docs/foundations/layout" description="How styles become frames, and how to read them today." />
+  <Card title="The Bridge" href="/docs/history/the-bridge" description="The message queue every Paper command travelled through." />
+  <Card title="Concurrent Features" href="/docs/new-architecture/concurrent-features" description="What an immutable shadow tree made possible." />
+</Cards>
+
+## Sources
+
+- [RCTUIManager.m](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/React/Modules/RCTUIManager.m), React Native source (0.72)
+- [RCTUIManagerUtils.m](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/React/Modules/RCTUIManagerUtils.m), React Native source (0.72)
+- [UIManagerModule.java](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/uimanager/UIManagerModule.java), React Native source (0.72)
+- [PaperUIManager.js](https://github.com/facebook/react-native/blob/0.72-stable/packages/react-native/Libraries/ReactNative/PaperUIManager.js), React Native source (0.72)
+- [The New Architecture is here](https://reactnative.dev/blog/2024/10/23/the-new-architecture-is-here), React Native blog
+- [React Native 0.69](https://reactnative.dev/blog/2022/06/21/version-069), React Native blog
+- [Layout measurements](https://reactnative.dev/docs/the-new-architecture/layout-measurements), React Native docs
