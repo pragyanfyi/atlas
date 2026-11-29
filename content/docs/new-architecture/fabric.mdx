@@ -2,3 +2,199 @@
 title: "Fabric"
 description: "What happens in render, commit and mount, and which thread each runs on."
 ---
+
+Fabric is React Native's renderer: the part that takes what your components return and turns it into real native views on screen. Its core is written in C++ and shared by iOS and Android, and it talks to JavaScript through [JSI](/docs/new-architecture/jsi).
+
+Every update goes through the same three phases. React renders, Fabric commits a new tree with its layout, and the main thread mounts the changes onto native views. React Native's architecture docs mostly call Fabric "the renderer". Fabric is its name.
+
+<Rule>Fabric builds each update as a new, finished tree in C++ before the main thread touches a single view, so the screen only ever shows complete updates, and only the newest one.</Rule>
+
+<HelpsToKnow>
+
+- [Host Components](/docs/foundations/host-components): which components become native views, and what a shadow node is.
+- [Threads](/docs/foundations/threads): the JavaScript thread and the main thread, and what each one runs.
+- [Layout](/docs/foundations/layout): how Yoga turns styles into sizes and positions.
+- [JSI](/docs/new-architecture/jsi): how C++ and JavaScript call each other directly.
+
+</HelpsToKnow>
+
+## Why it exists
+
+The renderer before Fabric, [Paper](/docs/history/paper-renderer), was really two renderers, one per platform, written separately. JavaScript sent it view changes as messages over [the bridge](/docs/history/the-bridge), and a separate shadow thread kept one mutable copy of the UI and changed it in place.
+
+That design had limits that couldn't be fixed piece by piece:
+
+- **JavaScript couldn't read layout when it needed it.** Layout happened later on another thread, so a measured position always arrived after the screen had changed.
+- **There was only one version of the UI.** React couldn't prepare a new screen in the background while the current one stayed up, so React 18's concurrent features couldn't work.
+- **Each platform behaved a little differently.** A fix on iOS didn't fix Android, because the code wasn't shared.
+
+Fabric answers all three. One C++ core runs on both platforms. Every update makes a new tree instead of editing the old one. And because the trees live in C++ and JavaScript reaches them through JSI, JavaScript can read a committed layout in the same line of code. [Why It Was Rebuilt](/docs/history/why-it-was-rebuilt) covers the bigger story.
+
+## When you don't need this
+
+You never call Fabric yourself. Every app on React Native 0.82 or later uses it, and you work with it through React and host components like `<View>` and `<Text>`.
+
+This page helps when you want to predict when the screen updates: why a busy thread delays a change, why an in-between state never shows, why scroll events arrive less often under load. It also helps when you write or debug a native view component.
+
+## How it works
+
+Fabric works with three trees.
+
+| Tree | Lives in | What it holds |
+| --- | --- | --- |
+| React element tree | JavaScript | What your components returned |
+| Shadow tree | C++ | One shadow node per host component, with its props and, after layout, its size and position |
+| Host view tree | Native code, on the main thread | The real `UIView` and Android `View` objects on screen |
+
+An update moves from the first tree to the last in three phases.
+
+<Diagram
+  name="new-architecture/fabric/three-phases"
+  alt="Two swimlanes. On the JavaScript thread, an orange box, React elements, what your components return, leads through an arrow labelled render to a purple box, new shadow tree in C++, one node per host component, then through an arrow labelled commit to a purple box, next tree, laid out by Yoga, ready to mount. Between the lanes, a purple box: diff with the tree on screen, a list of changes. On the main thread, a green box: mount, apply the changes to native views, which creates, updates, moves and removes views all at once. Caption: render and commit build a new tree in C++ on the JavaScript thread. The main thread only applies the finished list of changes. Where the diff runs depends on the platform."
+/>
+
+### Render
+
+React calls your components and works out the new element tree. For every host component in it, Fabric creates a shadow node in C++. React makes these calls through JSI, synchronously, on the JavaScript thread.
+
+Only host components get shadow nodes. Your own components, and built-ins like `FlatList` that are made of other components, exist only in JavaScript. [Host Components](/docs/foundations/host-components) covers the difference.
+
+Render doesn't edit the tree on screen. It builds new nodes for the parts that changed and reuses the rest, so the result is a new tree that shares most of its nodes with the old one.
+
+### Commit
+
+The commit does two things with the new tree:
+
+- **Layout.** Yoga works out the size and position of every node that changed and stores them on the nodes. [Layout](/docs/foundations/layout) covers how.
+- **Promotion.** The new tree becomes the **next tree**: the one the main thread will mount.
+
+A React update commits on the thread that rendered it, straight after render, so usually the JavaScript thread. The architecture docs disagree with each other on this point. [Threads](/docs/foundations/threads) covers what the source shows.
+
+A commit is all or nothing. A tree is either fully laid out and next in line, or it isn't committed at all.
+
+### Mount
+
+The mount turns the next tree into real views. First, Fabric compares the next tree with the tree on screen and produces a list of changes: create this view, set these props, insert it here, remove that one. [View flattening](/docs/foundations/host-components#views-that-only-do-layout-get-flattened), which leaves layout-only views out, happens during this comparison.
+
+Then the main thread applies the whole list in one go, and the next tree becomes the tree on screen. Only the main thread may change native views, so this step always runs there, on its next turn after the commit.
+
+<UnderTheHood title="which thread works out the diff">
+
+Applying changes always happens on the main thread. Working out the diff, the step before it, is C++ and doesn't need the main thread, and where it runs differs by platform.
+
+On iOS, the main thread pulls the next tree and diffs it just before applying the changes. On Android, the diff has run on the thread that committed, which then hands a ready-made batch of changes to the main thread. Newer React Native versions are moving Android's diff onto the main thread, behind feature flags, so this is likely to keep changing.
+
+For predicting behaviour, the safe model is: render and commit cost JavaScript thread time, and applying the changes costs main thread time.
+
+</UnderTheHood>
+
+## New trees, never edits
+
+A shadow node never changes after it's committed. When one prop on one view changes, Fabric clones that node, then clones each parent up to the root so they point at the new copy. Every other node is shared between the old tree and the new one. Sharing keeps the cost low: an update copies a handful of nodes, not the whole screen.
+
+Building new trees instead of editing one is what makes the rest of Fabric work:
+
+- **No thread waits on another mid-update.** The main thread can keep showing and reading the tree on screen while the JavaScript thread builds the next one. Neither ever sees a half-built tree, so neither needs to lock the other out.
+- **Several versions can exist at once.** React can start building a tree for a slow update, set it aside when something urgent comes in, and throw it away if it's out of date. That is how transitions and Suspense work. [Concurrent Features](/docs/new-architecture/concurrent-features) covers them.
+- **JavaScript can read layout right away.** The committed tree, with its layout, sits in C++ memory that JavaScript reaches through JSI. So a ref's `getBoundingClientRect()` in `useLayoutEffect` returns the new layout before the screen shows it. [Layout](/docs/foundations/layout#reading-layout-back) covers how to use it.
+
+## Only the newest tree is mounted
+
+Commits and mounts don't pair up one to one. If the JavaScript thread commits a second tree before the main thread has mounted the first, the second simply replaces it as the next tree. When the main thread gets to it, it diffs the screen against the newest tree and jumps straight there.
+
+<Diagram
+  name="new-architecture/fabric/newest-tree-wins"
+  alt="Two swimlanes. On the JavaScript thread, a dashed purple box, commit tree 2, labelled replaced before it was mounted, then a purple box, commit tree 3. On the main thread, a long red box: busy, slow native work, or many views mounting. An arrow goes from commit tree 3 down to a green box after the red one: mount, diff the screen against tree 3. A grey box follows: screen goes from tree 1 to tree 3. Caption: tree 2 was committed while the main thread was busy. By the time it was free, tree 3 was ready, so the mount went straight from tree 1 to tree 3. Tree 2 never reached the screen."
+/>
+
+Two things follow:
+
+- **The screen never falls behind by more than one update.** However many commits pile up while the main thread is busy, it applies one diff to reach the newest.
+- **In-between states can vanish.** A state that was committed and then replaced before a mount never reaches the screen. That's harmless for most UI, but it breaks anything that relies on every step being drawn, like an animation driven by `setState` on each frame.
+
+## Events coming back
+
+Fabric also carries events the other way. A native view reports a touch, a scroll or a text change. Fabric puts it in an event queue in C++, and when the JavaScript thread is free, it calls your handler through JSI.
+
+Most events are delivered in order, one call each. Continuous events that only report the latest value, like scrolling, are merged instead: if a scroll event for a view is still waiting when a newer one arrives, the newer one replaces it. So when the JavaScript thread is busy, `onScroll` runs less often, and each call has the latest position.
+
+The docs also describe the renderer running the whole pipeline on the main thread for some urgent events, so the screen updates in the same frame. [Threads](/docs/foundations/threads) covers those exceptions.
+
+## Updates that skip React
+
+Some native components keep a little state in C++ that native code owns and JavaScript doesn't, like a scroll view's content offset. When that state changes, the update skips render, because React isn't involved, and goes straight to commit and mount. It can start on any thread, including the main thread.
+
+This is why scrolling doesn't need your JavaScript: the scroll view updates its own state natively, and Fabric keeps its tree in step without a render.
+
+## Native components on Fabric
+
+A native view you render from JSX, like a map or a video player, is a host component, and on Fabric it is built from a typed spec.
+
+You describe its props in a TypeScript file whose name ends in `NativeComponent.ts`. [Codegen](/docs/new-architecture/codegen) reads it at build time and writes the C++ shadow node and props for Fabric's core, plus the platform glue:
+
+```ts title="MapViewNativeComponent.ts"
+import type { ViewProps } from "react-native";
+import codegenNativeComponent from "react-native/Libraries/Utilities/codegenNativeComponent";
+
+interface NativeProps extends ViewProps {
+  zoom?: number;
+}
+
+export default codegenNativeComponent<NativeProps>("MapView");
+```
+
+On iOS, the native side is a class that extends `RCTViewComponentView` and receives props in `updateProps`. On Android, it's a view manager that implements an interface Codegen generated from the spec. Props arrive typed, checked against the spec at build time instead of looked up by name while the app runs.
+
+Most apps don't write this by hand. Libraries ship their own native components, and the [Expo Modules API](/docs/expo/expo-modules-api) lets you write a view in Swift or Kotlin and handles the Fabric side for you. Native components written for Paper still run through the [interop layer](/docs/new-architecture/interop-layers).
+
+## Common pitfalls
+
+### An animation driven by state jumps instead of moving
+
+Code that calls `setState` on every frame to move something asks for one render, one commit and one mount per frame. When either thread falls behind, Fabric mounts only the newest tree, and the frames in between are never drawn. The movement looks jerky even though every state was set.
+
+**Run animations on the UI thread, with Reanimated or `Animated` with `useNativeDriver`, so they don't go through render at all.** [Animations](/docs/rendering-and-state/animations) covers how.
+
+### `onScroll` seems to skip positions
+
+While the JavaScript thread is busy, waiting scroll events are merged into the newest one, so the handler sees fewer positions with bigger gaps. Code that counts events, or adds up the distance between them, gets the wrong answer.
+
+**Treat each `onScroll` call as "where the view is now", not as one step.** For effects that must follow the finger exactly, like a header that shrinks as you scroll, drive them on the UI thread instead.
+
+### A custom native view shows old content on iOS
+
+Fabric on iOS reuses native views. When a component unmounts, its view goes into a recycle pool, and the next component of the same type gets it back instead of a new one. A view that keeps its own state, like a loaded image or a running timer, shows that leftover state in its next use, often while scrolling a list.
+
+**Reset the view's own state in `prepareForRecycle`.** A view that can't be reset safely can opt out by returning `NO` from a class method named `shouldBeRecycled`.
+
+### Opening a big screen hitches
+
+The first mount of a screen creates every native view in it, all on the main thread in one go. A screen with thousands of views, like a long list rendered without virtualization, holds the main thread long enough to drop frames.
+
+**Render less up front: use a virtualized list, and defer content that starts off screen.** [Lists](/docs/rendering-and-state/lists) covers virtualization.
+
+<WhatThisReplaced>
+
+Fabric replaced [the Paper renderer](/docs/history/paper-renderer), which had a separate implementation on each platform, a single mutable shadow tree on its own shadow thread, and view commands sent as messages over [the bridge](/docs/history/the-bridge). Fabric has been the default since React Native 0.76, and since 0.82 it's the only renderer.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Host Components" href="/docs/foundations/host-components" description="Which components become shadow nodes and native views." />
+  <Card title="Layout" href="/docs/foundations/layout" description="What the commit computes, and how to read it back." />
+  <Card title="Concurrent Features" href="/docs/new-architecture/concurrent-features" description="What immutable trees made possible in React." />
+  <Card title="The Paper Renderer" href="/docs/history/paper-renderer" description="The renderer Fabric replaced, and why it couldn't do the same." />
+</Cards>
+
+## Sources
+
+- [Render, Commit, and Mount](https://reactnative.dev/architecture/render-pipeline), React Native docs
+- [Threading Model](https://reactnative.dev/architecture/threading-model), React Native docs
+- [Cross Platform Implementation](https://reactnative.dev/architecture/xplat-implementation), React Native docs
+- [View Flattening](https://reactnative.dev/architecture/view-flattening), React Native docs
+- [Fabric Native Components](https://reactnative.dev/docs/fabric-native-components-introduction), React Native docs
+- [RCTMountingManager.mm](https://github.com/facebook/react-native/blob/main/packages/react-native/React/Fabric/Mounting/RCTMountingManager.mm) and [RCTComponentViewRegistry.mm](https://github.com/facebook/react-native/blob/main/packages/react-native/React/Fabric/Mounting/RCTComponentViewRegistry.mm), React Native source (iOS mount and view recycling)
+- [FabricUIManagerBinding.cpp](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactAndroid/src/main/jni/react/fabric/FabricUIManagerBinding.cpp), React Native source (Android mount)
+- [EventQueue.cpp](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/renderer/core/EventQueue.cpp), React Native source (merged events)
