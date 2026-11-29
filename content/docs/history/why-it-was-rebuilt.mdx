@@ -2,3 +2,122 @@
 title: "Why It Was Rebuilt"
 description: "The limits that forced a rewrite, and what each one cost apps."
 ---
+
+In 2018 the React Native team announced that it was rebuilding the framework's core from the ground up. The result became the New Architecture: [JSI](/docs/new-architecture/jsi), [Fabric](/docs/new-architecture/fabric), [TurboModules](/docs/new-architecture/turbomodules) and [Codegen](/docs/new-architecture/codegen).
+
+The rebuild wasn't about bugs. The original architecture's limits came from three choices at its core: an asynchronous bridge that copied every value, a renderer with one UI tree laid out on its own thread, and native modules found while the app ran. This page covers what those limits cost apps, and why they could only be removed by replacing every layer.
+
+<Rule>The old architecture's limits came from its core design choices, not from bugs, so removing them meant replacing every layer under your JavaScript at once.</Rule>
+
+<HelpsToKnow>
+
+- [The Bridge](/docs/history/the-bridge): how every call between JavaScript and native code became a queued, copied message.
+- [The Paper Renderer](/docs/history/paper-renderer): how UI updates and layout ran through the shadow thread.
+- [Legacy Native Modules](/docs/history/legacy-native-modules): how modules were found and set up while the app ran.
+
+</HelpsToKnow>
+
+## Why it exists
+
+The original design was reasonable for what React Native set out to do in 2015: render screens made of native views from JavaScript, on both platforms, without either side being able to freeze the other. Keeping JavaScript and native code apart, talking only through messages, did exactly that.
+
+What changed was what people built with it. Apps grew to dozens of native libraries, long lists, gesture-driven screens and camera features. Facebook's own apps mixed React Native screens with native ones. And React itself moved to concurrent rendering, which needs things the old design couldn't give it.
+
+In its 2018 announcement, the team said that with the existing bridge, native navigation, gesture handling and native list views like `UICollectionView` and `RecyclerView` couldn't be used "without complex hacks." The fix it described was to let native code call into JavaScript synchronously for high-priority updates, to make rendering able to run at different priorities, and to replace the bridge with direct calls.
+
+## When you don't need this
+
+If you want to know what the New Architecture is and how its pieces fit, start with [How the Pieces Connect](/docs/new-architecture). Read this page when you want the reasons behind it, when you're judging whether old advice still applies, or when you need to explain to a team why an upgrade is worth doing.
+
+## How it works
+
+Each of the three choices led to a limit, and each limit showed up in apps as something users could see.
+
+<Diagram
+  name="history/why-it-was-rebuilt/three-choices"
+  alt="Three rows, each with a design choice, what it meant, and what apps saw. First, in purple: an asynchronous bridge that copied every value. It meant no call got an answer right away, and big data was slow to send. Apps saw, in red: gestures and animations lagged behind busy JavaScript, and camera frames were too big to send. Second, in green: one UI tree, changed in place, laid out on the shadow thread. It meant JavaScript couldn't read layout, and React couldn't prepare a second version. Apps saw: views jumped after the first frame, fast lists showed blank space, no transitions or Suspense. Third, in green: modules found and set up while the app ran. It meant nothing was checked when you built, and most work ran at launch. Apps saw: startup slowed with every library, and wrong calls built fine and failed only when they ran. Caption: each limit came from a design choice, not from a bug, so no single fix could remove it."
+/>
+
+### An asynchronous bridge that copied every value
+
+On [the bridge](/docs/history/the-bridge), JavaScript and native code could only send each other messages. Nothing got an answer in the same line of code, and every argument was serialized on one side and parsed on the other.
+
+That made anything that needed a quick answer hard. A gesture that should drive an animation had to send each touch to JavaScript and wait for updates to come back, so a busy JavaScript thread meant the screen lagged behind the finger. Large data was worse: the React Native docs give the example of camera frames, about 30 MB each, which adds up to around 2 GB a second, far more than could be copied as messages.
+
+### One UI tree, changed in place
+
+[Paper](/docs/history/paper-renderer) kept a single shadow tree, changed in place by every update and laid out on its own thread. JavaScript learned a view's layout only after the screen had already changed, so anything positioned by measuring, like a tooltip, showed a frame in the wrong place and then jumped.
+
+The same tree ruled out React's concurrent features. Transitions and Suspense need React to prepare a new version of the UI while the current one stays on screen, and with one mutable tree there was nowhere to prepare it. The two copies of the UI, in JavaScript and on the native side, could also drift out of step with no way to bring them back together right away, which showed up as lists flashing empty space during fast scrolls.
+
+Paper was also two renderers, one per platform, written separately. Every fix and every improvement had to be made twice. When view flattening was later rewritten in C++ for the new renderer, turning it on for iOS, where Paper had never had it, became a matter of flipping a switch.
+
+### Modules found while the app ran
+
+[Legacy native modules](/docs/history/legacy-native-modules) were registered at launch and described only at runtime. Many were created at startup whether or not the first screen used them, so each library you added made launch a little slower. And since no step compared JavaScript calls with the native methods they named, a mismatch built fine and failed only when the call ran.
+
+## Why it couldn't be patched
+
+Over the years React Native shipped many fixes for these limits, and almost all of them worked by going around the bridge rather than fixing it:
+
+- **Animated's native driver** sent an animation's description across once so it could run without JavaScript.
+- **Gesture and animation libraries** moved their logic onto the main thread for the same reason.
+- **Synchronous native methods** existed, but they blocked the JavaScript thread and React Native's own headers warned against them.
+- **Lazy module packages** on Android let a library opt out of being created at startup, but most didn't.
+
+Each workaround helped one case and left the rest. The limits themselves were the design: the bridge was asynchronous by definition, a tree changed in place can't hold two versions, and modules found at runtime can't be checked at build time.
+
+Fixing any one of them meant touching the others. Synchronous layout reads needed a renderer JavaScript could call directly. Concurrent rendering needed an immutable tree. Typed modules created on first use needed a new way to call native code. All of it needed something other than the bridge underneath.
+
+<Diagram
+  name="history/why-it-was-rebuilt/every-layer-replaced"
+  alt="Two stacks side by side, old architecture on the left and new architecture on the right. The top row is your JavaScript and React in orange on both sides, joined by a grey dashed arrow labelled same. Below, blue arrows link each old layer to its replacement: the bridge, queued, copied messages, to JSI, direct calls, both purple. Paper on iOS and Paper on Android, two green boxes, to Fabric, one renderer in C++, shared, in purple. Legacy native modules, all set up at launch, in green, to TurboModules, set up when first used, in purple. Under the new stack, a grey dashed box: new, Codegen, when you build, checks JavaScript against native. Caption: your components kept working. What changed was everything they ran on, which is why it took years and interop layers to move apps across."
+/>
+
+## Why it took so long
+
+The work started in 2018. The New Architecture became available as an opt-in in React Native 0.68 in 2022, became the default in 0.76 in October 2024, and became the only option in 0.82 in October 2025. [Timeline](/docs/history/timeline) has the full list of dates.
+
+Most of that time went into moving the ecosystem, not the core. Every library with native code had to be rewritten, or at least checked, and apps couldn't switch until their libraries did. [Interop layers](/docs/new-architecture/interop-layers) let most old modules and views run on the new core, so apps could move before every library had.
+
+## What replaced it
+
+The New Architecture replaced each layer:
+
+- [JSI](/docs/new-architecture/jsi) replaced the bridge. Calls run right away, values don't have to be copied, and JavaScript can hold references to native objects.
+- [Fabric](/docs/new-architecture/fabric) replaced Paper. It's one renderer, written in C++ and shared by both platforms, with an immutable shadow tree that allows concurrent rendering and layout reads in `useLayoutEffect`.
+- [TurboModules](/docs/new-architecture/turbomodules) replaced legacy native modules. They're created the first time JavaScript asks for them, and can return values synchronously.
+- [Codegen](/docs/new-architecture/codegen) is new. It turns typed specs into native interfaces when you build, so a mismatch fails the build instead of the call.
+
+[Bridgeless mode](/docs/new-architecture/bridgeless) removed the last of the bridge, so it no longer starts at all.
+
+## Common pitfalls
+
+### The app isn't faster after moving to the New Architecture
+
+The rebuild removed the bridge's costs: copying, waiting in a queue, and setting up every module at launch. It didn't make your JavaScript faster. If the JavaScript thread is busy rendering too much, it's just as busy on the New Architecture, and libraries running through the interop layer keep their old habits.
+
+**Measure in a release build and find what's keeping each thread busy before expecting the architecture to fix it.** [Measuring Performance](/docs/shipping/measuring-performance) covers how, and [Threads](/docs/foundations/threads) covers why a busy thread delays everything behind it.
+
+### A synchronous native call now freezes the screen
+
+The old design couldn't freeze JavaScript waiting on native code, because nothing waited. The new design allows synchronous calls, so a slow one now holds the JavaScript thread until it returns, and a call that waits on the main thread can hold both.
+
+**Keep synchronous native methods short, and make anything slow, like disk or network work, asynchronous.** [JSI](/docs/new-architecture/jsi) covers the split.
+
+## Related
+
+<Cards>
+  <Card title="How the Pieces Connect" href="/docs/new-architecture" description="JSI, Fabric, TurboModules and Codegen, and how they fit together." />
+  <Card title="JSI" href="/docs/new-architecture/jsi" description="The direct calls that replaced the bridge." />
+  <Card title="Interop Layers" href="/docs/new-architecture/interop-layers" description="How old libraries kept running during the move." />
+  <Card title="The Original Architecture" href="/docs/history" description="The whole old design in one picture." />
+</Cards>
+
+## Sources
+
+- [State of React Native 2018](https://reactnative.dev/blog/2018/06/14/state-of-react-native-2018), React Native blog
+- [The New Architecture is here](https://reactnative.dev/blog/2024/10/23/the-new-architecture-is-here), React Native blog
+- [About the New Architecture](https://reactnative.dev/architecture/landing-page), React Native docs
+- [React Native's Many Platform Vision](https://reactnative.dev/blog/2021/08/26/many-platform-vision), React Native blog
+- [React Native 0.82](https://reactnative.dev/blog/2025/10/08/react-native-0.82), React Native blog
