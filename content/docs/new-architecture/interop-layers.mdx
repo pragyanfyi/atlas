@@ -2,3 +2,160 @@
 title: "Interop Layers"
 description: "How libraries written for the old architecture still run."
 ---
+
+The interop layers are the parts of React Native that let code written for the old architecture run on the new one. There are two. **Module interop** lets [legacy native modules](/docs/history/legacy-native-modules) run inside the [TurboModule](/docs/new-architecture/turbomodules) system. **Renderer interop** lets native views written for the [Paper renderer](/docs/history/paper-renderer) render inside [Fabric](/docs/new-architecture/fabric).
+
+Both are on by default and need no setup. A library doesn't have to know they exist, and neither does your app.
+
+<Rule>The interop layers wrap old native modules and views so the New Architecture can use them, but the wrapped code still works the way it was written, so it keeps the old limits and runs only for as long as the layers stay in React Native.</Rule>
+
+<HelpsToKnow>
+
+- [Legacy Native Modules](/docs/history/legacy-native-modules): how native modules were written and registered for the bridge.
+- [The Paper Renderer](/docs/history/paper-renderer): the old renderer, and its shadow views that did layout.
+- [TurboModules](/docs/new-architecture/turbomodules) and [Fabric](/docs/new-architecture/fabric): the systems the old code now runs inside.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Every library with native code was written for the bridge and Paper. Moving one to the New Architecture means writing a typed spec, running [Codegen](/docs/new-architecture/codegen) and changing its native code, and most apps depend on dozens of libraries maintained by different people. If every one of them had to move first, no app could switch until the last one did.
+
+The interop layers break that deadlock. React Native 0.72 added renderer interop for views you listed by name. 0.73 added module interop alongside [bridgeless mode](/docs/new-architecture/bridgeless). In 0.74 both became automatic, so no component or module has to be registered. That's what let the New Architecture become the default in 0.76 and the only option in 0.82 while many libraries were still mid-migration.
+
+## When you don't need this
+
+If every library with native code in your app supports the New Architecture, nothing in your app goes through interop. The same is true for native code you write yourself with the [Expo Modules API](/docs/expo/expo-modules-api), or as a TurboModule or Fabric component with a Codegen spec.
+
+Read on if you depend on an older library, maintain one, or see warnings that mention the interop layer.
+
+## How it works
+
+Each layer sits between the new system and the old code. The old module or view isn't changed or recompiled differently. The layer translates on its behalf.
+
+<Diagram
+  name="new-architecture/interop-layers/two-layers"
+  alt="Two columns. An old native module: your JavaScript calls NativeModules.Store.save(), which goes to the TurboModule system called through JSI, then to module interop, a dashed purple box that reads the methods the module exported, then to the legacy module, unchanged, in green. An old native view: your JavaScript renders OldMapView, Fabric builds the tree in C++, renderer interop is a dashed purple stand-in that passes props, events and commands, then the Paper view manager and view, unchanged, in green. Caption: each layer sits between the new system and old code. The module or view itself isn't changed, so it keeps working the way it was written."
+/>
+
+### Old native modules
+
+When JavaScript asks for a module, the TurboModule system first looks for a real TurboModule with that name. If there isn't one but a legacy module is registered under the name, module interop wraps it in a TurboModule and hands that to JavaScript. `NativeModules.Store` and `TurboModuleRegistry.get("Store")` both reach it.
+
+There's no spec to read, so the layer works out the module's methods the old way, from what the module exported: `RCT_EXPORT_METHOD` on iOS and `@ReactMethod` on Android. It does that when the module is created, then calls each method with the same rules legacy modules always had:
+
+- **A method that returns nothing** runs asynchronously, on the module's method queue on iOS or the shared native modules thread on Android, and answers through a callback or a promise.
+- **A blocking synchronous method** runs right away on the JavaScript thread, which waits for it, the same as a [synchronous TurboModule method](/docs/new-architecture/turbomodules#which-thread-a-method-runs-on).
+- **Constants** come from `constantsToExport` on iOS or `getConstants` on Android, and reading them as plain properties, like `NativeModules.Store.VERSION`, still works.
+
+Because nothing was checked at build time, a call with the wrong number or type of arguments still fails only when it runs, as described in [When a call didn't match](/docs/history/legacy-native-modules#when-a-call-didnt-match).
+
+### When old modules are created
+
+On iOS a legacy module is created the first time JavaScript asks for it, like a TurboModule. A module that [requires main-queue setup](/docs/new-architecture/turbomodules#created-on-first-use) is still created on the main thread, with the JavaScript thread waiting, and so is the first `getConstants` call.
+
+On Android it depends on how the library hands its modules to React Native. A library whose package extends `BaseReactPackage` gives modules out one at a time, so they're created on first use. A library with a plain `ReactPackage` returns all its modules from `createNativeModules`, and React Native calls that while the app starts, so every module in the package is created at launch, used or not. That is the [startup cost](/docs/history/legacy-native-modules#what-startup-paid-for) legacy modules always had.
+
+### Old native views
+
+When Fabric meets a component name with no Fabric component behind it, renderer interop gives it a stand-in. The stand-in is a plain view in Fabric's C++ tree, so it goes through [render, commit and mount](/docs/new-architecture/fabric#how-it-works) like any other view. When it's mounted, the stand-in passes everything across to the old code:
+
+- **Props** are applied with the view manager's old property setters.
+- **Events** the old view sends, through `RCTDirectEventBlock` on iOS or `RCTEventEmitter` on Android, are rerouted to Fabric's event system.
+- **Commands** sent with `UIManager.dispatchViewManagerCommand` reach the view manager as before.
+
+On iOS, the stand-in is a Fabric view that creates the Paper view with its old view manager and holds it inside. On Android, Fabric already creates every view through a view manager, so the layer mostly reroutes events.
+
+JavaScript also needs to know which props such a view accepts. A Fabric component's list comes from Codegen at build time. An old view has no spec, so React Native asks the native side for its view manager's list while the app runs, the way Paper always did.
+
+## What doesn't carry over
+
+The layers carry calls across. They can't give old code abilities it was never written to have.
+
+<Diagram
+  name="new-architecture/interop-layers/what-carries-over"
+  alt="Two columns of boxes. Carried over, in blue: props and events; commands sent to a view; methods, callbacks and promises; constants. Left behind, in red: a view that works out its own size; concurrent features, such as transitions; types checked when the app is built; creating modules only when first used, on Android. Caption: old code gets the new plumbing, not the new behaviour. Everything on the right needs the library itself to support the New Architecture."
+/>
+
+- **Views that size themselves.** On Paper, a view could have a custom shadow view that measured its own content during layout. The stand-in is a plain view, so layout only sees the view's style. React Native's announcement of the New Architecture lists this: the interop layer "does not support accessing custom Shadow Nodes."
+- **Concurrent features.** The same announcement says it doesn't support concurrent features, and that "without migrating your Native Components, you will not be able to use concurrent features." A [transition](/docs/new-architecture/concurrent-features#transitions) on a screen built around an old native view can't be relied on to behave like one.
+- **Build-time checks.** Codegen never sees the old code, so mismatches between JavaScript and native code are still found at runtime.
+- **Lazy creation for old Android packages.** As above, modules from a plain `ReactPackage` are still all created at launch.
+- **Bridge-only APIs.** Old native code that reaches for the bridge object gets a stand-in. [Bridgeless Mode](/docs/new-architecture/bridgeless#where-you-see-it-in-your-project) covers what it supports and what logs an error.
+
+## Finding what runs through interop
+
+Nothing in the app tells you by default, so check from both ends:
+
+- **From the library.** A library with native code that supports the New Architecture has a `codegenConfig` block in its `package.json`, or is built with the Expo Modules API. One that has neither runs through interop. [React Native Directory](https://reactnative.directory) also shows New Architecture support for each library.
+- **From the app, on iOS.** In a debug build, set `RCTLegacyWarningsEnabled` to `YES` in your app's `Info.plist`. Each legacy module method called through interop then logs a warning once, naming the module and the method.
+
+```xml title="ios/YourApp/Info.plist"
+<key>RCTLegacyWarningsEnabled</key>
+<true/>
+```
+
+## When the layers are removed
+
+The layers are temporary. The React Native 0.82 announcement said the team will keep them "for the foreseeable future," and the New Architecture announcement said a future release "will remove the interop layer."
+
+On iOS you can already build without them. Two environment variables, read when you run `pod install`, compile each layer out: `RCT_REMOVE_LEGACY_MODULE_INTEROP=1` and `RCT_REMOVE_LEGACY_COMPONENT_INTEROP=1`. Both are off by default, and a comment in React Native's CocoaPods script says both will default to on in a future release. Android has no setting for apps to remove them yet.
+
+Without the layers, old code doesn't fail at build time. It fails when the app uses it:
+
+- **A legacy module** isn't found, so `TurboModuleRegistry.getEnforcing` throws that the module "could not be found", and `NativeModules.Store` is `null`.
+- **An old view** renders as a placeholder that says `Unimplemented component: <OldMapView>`.
+
+Building once with both variables set is a quick way to see which libraries your app still depends on interop for.
+
+## Common pitfalls
+
+### An old native view has zero height, or the wrong size
+
+The view showed up on the old architecture, but now it's invisible or cut off. It used a custom shadow view to measure its own content, and the interop stand-in doesn't run it, so layout gives the view only the size its style asks for. With no height set, that's zero.
+
+**Give the view an explicit size with `width`, `height` or `flex`, and update or replace the library with one that has a Fabric component.**
+
+### A transition or Suspense does nothing on one screen
+
+`startTransition` or a `Suspense` boundary works across the app, but on a screen built around an old native view, updates seem to land all at once. The interop layer doesn't support concurrent features.
+
+**Update the library to a version with a Fabric component.** If none exists, treat the screen as one where [concurrent features](/docs/new-architecture/concurrent-features) don't apply.
+
+### Startup is slower with an old Android library
+
+Startup time grows when you add a library, even before you use it. Its package is a plain `ReactPackage`, so all its modules are created at launch.
+
+**Update the library, or ask its maintainers to move it to `BaseReactPackage` or a TurboModule.** In your own Android code, extend `BaseReactPackage` so modules are created on first use.
+
+### "Unimplemented component" or "Can't find ViewManager"
+
+On iOS, a placeholder that says `Unimplemented component: <SomeView>` appears where a native view should be. On Android, the app shows an error that it `Can't find ViewManager 'SomeView'`. Fabric found no Fabric component and no old view manager with that name, so the interop layer had nothing to wrap. Usually the library was added but the app wasn't rebuilt, or component interop was compiled out on iOS.
+
+**Rebuild the native app, after `pod install` on iOS.** If you set `RCT_REMOVE_LEGACY_COMPONENT_INTEROP=1`, the library needs a Fabric component before you can keep that setting. [Native Code in Your App](/docs/foundations/native-code#why-native-changes-need-a-new-build) covers why a new build is needed.
+
+<WhatThisReplaced>
+
+The interop layers didn't replace anything. They carry code written for [legacy native modules](/docs/history/legacy-native-modules) and the [Paper renderer](/docs/history/paper-renderer) into the systems that replaced them. Renderer interop arrived in 0.72, module interop in 0.73, and both became automatic in 0.74. The [Timeline](/docs/history/timeline) has the dates.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Legacy Native Modules" href="/docs/history/legacy-native-modules" description="The kind of module that module interop wraps." />
+  <Card title="The Paper Renderer" href="/docs/history/paper-renderer" description="The renderer old native views were written for." />
+  <Card title="Bridgeless Mode" href="/docs/new-architecture/bridgeless" description="The bridge stand-ins old native code gets instead of the bridge." />
+  <Card title="Upgrading" href="/docs/shipping/upgrading" description="Checking libraries before a React Native upgrade." />
+</Cards>
+
+## Sources
+
+- [The New Architecture is here](https://reactnative.dev/blog/2024/10/23/the-new-architecture-is-here), React Native blog (the interop layer's limits and its planned removal)
+- [React Native 0.82: A New Era](https://reactnative.dev/blog/2025/10/08/react-native-0.82), React Native blog (keeping the interop layers "for the foreseeable future")
+- [React Native 0.74](https://reactnative.dev/blog/2024/04/22/release-0.74) and [React Native 0.73](https://reactnative.dev/blog/2023/12/06/0.73-debugging-improvements-stable-symlinks), React Native blog (automatic interop, module interop with bridgeless mode)
+- [Renderer interop layer](https://github.com/reactwg/react-native-new-architecture/discussions/135) and [Introducing Bridgeless Mode](https://github.com/reactwg/react-native-new-architecture/discussions/154), React Native New Architecture working group
+- [RCTTurboModuleManager.mm](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/nativemodule/core/platform/ios/ReactCommon/RCTTurboModuleManager.mm) and [RCTInteropTurboModule.mm](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/nativemodule/core/platform/ios/ReactCommon/RCTInteropTurboModule.mm), React Native source (module interop on iOS, and the `RCTLegacyWarningsEnabled` warning)
+- [ReactPackageTurboModuleManagerDelegate.kt](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/ReactPackageTurboModuleManagerDelegate.kt) and [TurboModuleInteropUtils.kt](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/internal/turbomodule/core/TurboModuleInteropUtils.kt), React Native source (module interop on Android)
+- [ComponentDescriptorRegistry.cpp](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/renderer/componentregistry/ComponentDescriptorRegistry.cpp) and [RCTLegacyViewManagerInteropComponentView.mm](https://github.com/facebook/react-native/blob/main/packages/react-native/React/Fabric/Mounting/ComponentViews/LegacyViewManagerInterop/RCTLegacyViewManagerInteropComponentView.mm), React Native source (the stand-in for old views)
+- [react_native_pods.rb](https://github.com/facebook/react-native/blob/main/packages/react-native/scripts/react_native_pods.rb), React Native source (the iOS settings that remove the layers)
