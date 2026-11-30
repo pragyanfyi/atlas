@@ -2,3 +2,164 @@
 title: "Continuous Native Generation"
 description: "Why you can delete the iOS and Android folders and regenerate them."
 ---
+
+Continuous Native Generation (CNG) is how an Expo project gets its native projects. You don't keep `ios/` and `android/` in git and edit them for the life of the app. You generate them whenever they're needed, from a short list of inputs you do keep: your app config, your installed packages, config plugins, and a template for your Expo SDK version. The command that does it is `npx expo prebuild`.
+
+The generated folders are treated like any other build output. You can delete them at any time, and the next build makes them again from the same inputs. So what you maintain is a description of how your native projects differ from the template, not the native projects themselves.
+
+<Rule>With Continuous Native Generation, `ios/` and `android/` are build output made from your app config, your packages and config plugins, so any native change you want to keep has to live in those inputs, not in the generated folders.</Rule>
+
+<HelpsToKnow>
+
+- [Native Code in Your App](/docs/foundations/native-code): what's in `ios/` and `android/`, and how autolinking adds libraries to them.
+- [Expo Is the Default](/docs/expo): how prebuild replaced ejecting.
+- [Expo Go and Development Builds](/docs/expo/expo-go-and-development-builds): when a native change needs a new build.
+
+</HelpsToKnow>
+
+## Why it exists
+
+A React Native app's native projects are large: an Xcode project, Gradle files, `Info.plist`, `AndroidManifest.xml`, the app's startup code, and more. Most of that comes from the React Native template, and almost none of it is specific to your app. Yet once those files are in git, you own all of them.
+
+Owning them costs you in three places:
+
+- **Upgrades.** Each React Native release changes the template. With the folders in git, you compare the old and new templates and merge the differences into your files by hand. In the 2022 State of React Native survey, upgrading was rated the top weakness of React Native.
+- **Library setup.** Many libraries asked you to paste lines into `AppDelegate`, `MainApplication` or the manifest. Removing the library later left those lines behind, and nothing told you which lines belonged to which library.
+- **Two platforms for one setting.** Changing the app's icon, name or a permission means editing different files on iOS and Android, in different formats.
+
+Most of what apps actually change is small and declarative: an icon, a name, a permission, a URL scheme, a library's setup. CNG keeps only those changes, in one place, and applies them to a fresh template each time. [Expo Is the Default](/docs/expo) tells how this replaced ejecting.
+
+## When you don't need this
+
+- **You're adding React Native to an existing native app.** The Expo docs say CNG isn't meant for these "brownfield" apps, because the native project belongs to your iOS and Android code.
+- **Your app already has hand-made native changes.** Don't run `npx expo prebuild` over them, because it can overwrite them. Keep the folders in git and use Expo's CLI, libraries and services as they are. You can move the changes into app config and config plugins later, then switch to CNG.
+- **You change the native projects so heavily that generating them adds nothing.** Keeping the folders in git is fully supported. You lose regenerated upgrades, and gain direct edits.
+
+## How it works
+
+<Diagram
+  name="expo/continuous-native-generation/inputs-to-folders"
+  alt="A band labelled kept in git holds three orange boxes: app config: app.json or app.config.js; package.json: your libraries; config plugins: from libraries and your own. Beside it, a grey dashed box labelled downloaded: template for your Expo SDK version. All four have arrows down to a wide grey dashed box: npx expo prebuild: copy the template, then apply your config to it. Two arrows lead from it into a band labelled generated, in .gitignore, holding two green boxes: ios/: Xcode project, Info.plist, AppDelegate; and android/: Gradle project, AndroidManifest, MainActivity. Caption: only the inputs are yours. The folders can be deleted and made again at any time, so a change made only inside them doesn't last."
+/>
+
+### The inputs
+
+Four things decide what the generated projects contain:
+
+- **The app config**, `app.json` or `app.config.js`. Fields like `name`, `icon`, `scheme`, `orientation`, `ios.bundleIdentifier` and `android.permissions` describe the app once for both platforms.
+- **Config plugins**, listed in the app config's `plugins` array. Each one is a JavaScript function that edits the native projects in code: adding a permission, a setting in `Info.plist`, a line in a Gradle file. Libraries ship their own, and you can write your own. [Config Plugins](/docs/expo/config-plugins) covers how they work.
+- **Your packages** in `package.json`. Libraries with native code are linked by [autolinking](/docs/foundations/native-code) when the app builds, so you don't list them anywhere else.
+- **The template**, the `expo-template-bare-minimum` package for your Expo SDK version. It holds a plain React Native app's `ios/` and `android/` folders, and its version follows the `expo` package in your `package.json`.
+
+### What prebuild does
+
+`npx expo prebuild` runs these steps for each platform:
+
+1. **With `--clean`**, it deletes the existing `ios/` and `android/` folders. It first checks git and warns you about uncommitted changes.
+2. **If a folder is missing**, it copies it from the template and renames the project to your app's name.
+3. It checks `package.json` against the template. It warns about React and React Native versions that don't match the template and can update them (`--skip-dependency-update` leaves them alone), and it changes the `ios` and `android` scripts from `expo start` to `expo run`.
+4. It applies your app config and every config plugin to the native files. Each app config field is applied by a plugin built into Expo, so your fields and your plugins go through the same step.
+5. On iOS, it runs `pod install` if the folder is new or your dependencies changed.
+
+```sh title="Running prebuild"
+npx expo prebuild                    # make missing folders, apply your config
+npx expo prebuild --clean            # delete both folders, then make them fresh
+npx expo prebuild --platform ios     # one platform only
+npx expo prebuild --no-install       # skip packages and pods, for a quick look
+```
+
+### Clean, or on top
+
+<Diagram
+  name="expo/continuous-native-generation/clean-or-layered"
+  alt="Two dashed bands side by side. Left, npx expo prebuild --clean: grey dashed boxes, delete ios/ and android/, then copy a fresh template, then an orange box, apply your app config and every plugin, leading to a blue box: the folders match your config exactly. Right, npx expo prebuild: a green box, keep the existing folders, then a grey dashed box, skip the template, then an orange box, apply your app config and every plugin on top, leading to a red box: old changes stay: hand edits, edits from removed plugins. Caption: without --clean, prebuild only adds. Nothing it did before is undone, so after removing a plugin or editing the folders by hand, regenerate with --clean."
+/>
+
+Step 2 is the important difference. Without `--clean`, an existing folder is kept as it is, and your config is applied on top of it. That's faster, but nothing in prebuild removes a change it made earlier. If you remove a plugin from `plugins`, the permission it added stays in the manifest. If you edited `Info.plist` by hand, that edit stays too, until the next clean run deletes it.
+
+Some plugins also aren't safe to apply twice, such as ones that edit native files with text search and replace, so running them on top of their own earlier output can give a different result. The Expo docs call `--clean` the safest way to run prebuild and recommend it in most cases.
+
+### Where prebuild runs
+
+You rarely need to run prebuild yourself, because the commands that build the app run it when the folders are missing:
+
+- **`npx expo run:ios` and `npx expo run:android`** run prebuild for that platform if its folder doesn't exist, then build. Once the folder exists, they build what's there and don't apply your config again.
+- **A cloud build with Expo's build service** runs prebuild on the build server if the project it receives has no `ios/` or `android/` folder. That's the case for a new Expo project, which lists both in `.gitignore`. If the folders are in the upload, the service builds them as they are and skips prebuild, so it never overwrites your changes.
+- **You** run `npx expo prebuild --clean` after changing the inputs, to bring local folders up to date.
+
+So a cloud build always starts from your current config, while your local folders stay as they were when last generated.
+
+## Where each change goes
+
+Under CNG, every native change needs a home outside the generated folders:
+
+| You want to change | Put it in |
+| --- | --- |
+| Name, icon, splash screen, URL scheme, orientation, bundle identifier, permissions | The app config |
+| A library's native setup | The library's config plugin, added to `plugins` |
+| Build settings, such as the iOS deployment target or Android SDK versions | The `expo-build-properties` plugin |
+| Any other edit to a native file | Your own [config plugin](/docs/expo/config-plugins) in the project |
+| Your own Swift, Kotlin or Objective-C code | A local module in `modules/`, made with `npx create-expo-module --local` and the [Expo Modules API](/docs/expo/expo-modules-api) |
+
+You can still open the generated projects in Xcode or Android Studio, to debug or to try a change. Once the change works, move it into one of the places above, or it disappears on the next clean run.
+
+## Upgrading the Expo SDK
+
+With CNG, an upgrade doesn't touch native files by hand. You update the packages, then generate the folders again from the new SDK's template:
+
+```sh title="Upgrading a CNG project"
+npx expo install expo@latest      # the new Expo SDK
+npx expo install --fix            # library versions that match it
+npx expo prebuild --clean         # fresh ios/ and android/ from the new template
+```
+
+Your app config and plugins are applied to the new template the same way they were to the old one. The work left is the part that's yours: libraries or plugins whose behaviour changed in the new version.
+
+A project that keeps its folders in git does the step in the middle by hand instead. Expo's Native project upgrade helper shows the changes between two SDK versions' templates, file by file, for you to copy across.
+
+## Keeping the folders instead
+
+CNG is optional, and you can stop using it at any time. Run `npx expo prebuild` once, remove `/ios` and `/android` from `.gitignore`, and commit them. From then on they're ordinary native projects that you edit and upgrade yourself.
+
+The catch is that the native fields in your app config stop doing anything on their own. A cloud build skips prebuild when the folders are present, so changing `icon` or adding a plugin no longer reaches the app. `npx expo-doctor` warns about this when it finds both native folders and fields like `icon`, `scheme`, `splash` or `plugins` in the app config.
+
+Going back the other way means moving each change in the folders into the app config or a config plugin, then deleting the folders and listing them in `.gitignore` again.
+
+## Common pitfalls
+
+### A change you made in Xcode or Android Studio is gone
+
+You edited `Info.plist`, `AndroidManifest.xml` or a Gradle file, and the change is missing from the next cloud build, or disappeared after `npx expo prebuild --clean`. The cloud build generated fresh folders without it. **Make the change in the app config or a config plugin, using the table in [Where each change goes](#where-each-change-goes).**
+
+### A change to the app config doesn't show up in the app
+
+You changed the icon, a permission or a plugin, rebuilt, and nothing changed. There are two common causes. Locally, `npx expo run` built the folders it already had, because it only runs prebuild when a folder is missing. In the cloud, the folders are committed, so the build service skipped prebuild. **Run `npx expo prebuild --clean` before building locally, and keep `/ios` and `/android` in `.gitignore` if you want cloud builds to generate them.** `npx expo-doctor` reports the second case.
+
+### A removed library or plugin still affects the build
+
+You uninstalled a library or removed a plugin, but its permission, setting or build step is still there. Prebuild without `--clean` only applies changes on top of the existing folders, and never removes what an earlier run added. **Run `npx expo prebuild --clean` after removing a plugin.**
+
+### A library's install guide says to edit AppDelegate or MainApplication
+
+A library's setup steps tell you to change native files, which under CNG would be lost. Many libraries now ship a config plugin that does the same edits, and the guide often mentions it in an Expo section. **Add the library's plugin to `plugins` if it has one. If it doesn't, look for a community plugin in the `expo/config-plugins` repository or write a small plugin of your own.**
+
+## Related
+
+<Cards>
+  <Card title="Native Code in Your App" href="/docs/foundations/native-code" description="What's inside the native projects, and how autolinking works." />
+  <Card title="Expo Modules API" href="/docs/expo/expo-modules-api" description="Writing your own native code in a local module." />
+  <Card title="Expo Go and Development Builds" href="/docs/expo/expo-go-and-development-builds" description="When a native change needs a new build." />
+  <Card title="EAS Build and Submit" href="/docs/expo/eas-build-and-submit" description="Building in the cloud, where prebuild runs for you." />
+</Cards>
+
+## Sources
+
+- [Continuous Native Generation](https://docs.expo.dev/workflow/continuous-native-generation/), Expo docs (inputs, `--clean`, cloud builds and committed folders, `.gitignore`, brownfield and optional use, upgrade survey)
+- [Prebuild](https://docs.expo.dev/workflow/prebuild/), Expo docs (template, flags, `package.json` changes, plugins that aren't idempotent)
+- [prebuildAsync.ts](https://github.com/expo/expo/blob/main/packages/@expo/cli/src/prebuild/prebuildAsync.ts), [copyTemplateFiles.ts](https://github.com/expo/expo/blob/main/packages/@expo/cli/src/prebuild/copyTemplateFiles.ts) and [ensureNativeProject.ts](https://github.com/expo/expo/blob/main/packages/@expo/cli/src/run/ensureNativeProject.ts), Expo CLI source (step order, existing folders kept without `--clean`, `expo run` prebuilds only a missing folder)
+- [Expo CLI](https://docs.expo.dev/more/expo-cli/), Expo docs (`run` commands, `EXPO_NO_GIT_STATUS`)
+- [Introduction to config plugins](https://docs.expo.dev/config-plugins/introduction/), Expo docs
+- [Get started with Expo Modules](https://docs.expo.dev/modules/get-started/), Expo docs (local modules with `--local`)
+- [Upgrade Expo SDK](https://docs.expo.dev/workflow/upgrading-expo-sdk-walkthrough/) and [Native project upgrade helper](https://docs.expo.dev/bare/upgrade/), Expo docs
+- [AppConfigFieldsNotSyncedToNativeProjectsCheck.ts](https://github.com/expo/expo/blob/main/packages/expo-doctor/src/checks/AppConfigFieldsNotSyncedToNativeProjectsCheck.ts), expo-doctor source (the warning and the fields it checks)
+- [Default template .gitignore](https://github.com/expo/expo/blob/main/templates/expo-template-default/gitignore), Expo repository
