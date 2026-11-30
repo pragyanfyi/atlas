@@ -2,3 +2,96 @@
 title: "How the Pieces Connect"
 description: "JSI, Fabric, TurboModules and Codegen, and how they fit together."
 ---
+
+The New Architecture is how React Native works today. Your JavaScript still runs on its own thread, and native views and modules still live in native code. What changed is how the two sides reach each other. Instead of sending copied messages over a bridge, JavaScript holds direct references to C++ objects and calls them, and a shared C++ core does the work that used to be split across each platform.
+
+It has been the default since React Native 0.76 and the only option since 0.82. It's made of a handful of pieces that each have their own page. This page shows them all at once, and how each one depends on the others.
+
+<Rule>Every piece of the New Architecture rests on JSI, which lets JavaScript and C++ call each other directly, so what has to wait is decided by the thread each call runs on, not by a queue of copied messages.</Rule>
+
+<HelpsToKnow>
+
+- [Threads](/docs/foundations/threads): what a thread is, and why work on one delays everything queued behind it.
+- [The Original Architecture](/docs/history): the design this one replaced, in one picture.
+- [The Life of a Tap](/docs/foundations): one tap followed through the New Architecture, step by step.
+
+</HelpsToKnow>
+
+## The whole design
+
+<Diagram
+  name="new-architecture/index/the-whole-design"
+  alt="The New Architecture as swimlanes. The JavaScript thread lane holds three rows: an orange box, your components and React, then a purple box, JSI on top of Hermes: direct calls between JavaScript and C++, then two purple boxes, Fabric: render, commit, layout by Yoga, and TurboModule system: modules made on first use. Double arrows join each row to the next. Beside it, an at build time lane holds a grey dashed box: Codegen turns typed specs into the glue code Fabric and TurboModules use. Below are two lanes. Main thread: native views, mounted, touched, scrolled, with an arrow from Fabric labelled mount the newest tree and an arrow back up to Fabric labelled events. Module threads: native modules, async methods do their work, joined to the TurboModule system by a double arrow labelled async calls and results. Caption: no bridge anywhere, every arrow into JavaScript is a direct call through JSI. Rendering and sync module calls stay on the JavaScript thread. Only mounting and async module work move to other threads."
+/>
+
+The design has six parts. Compare it with [the original architecture](/docs/history): the bridge in the middle is gone, and the shadow thread with it.
+
+- **Your components and React** run on the JavaScript thread, in [Hermes](/docs/foundations/javascript-engine), the same as before. Nothing about how you write components changed.
+- **[JSI](/docs/new-architecture/jsi)** is the layer everything else plugs into. It lets JavaScript hold a C++ object and call it, and lets C++ call JavaScript functions. A call runs right away, on the thread that makes it.
+- **[Fabric](/docs/new-architecture/fabric)** is the renderer, written once in C++ for both platforms. React's render and the commit, where Yoga works out layout, usually run on the JavaScript thread. Only the mount, which changes real native views, runs on the main thread.
+- **[TurboModules](/docs/new-architecture/turbomodules)** are native modules, created the first time JavaScript asks for one. A method that returns a value runs right away on the JavaScript thread. A method that returns a Promise does its work on another thread and answers later.
+- **[Codegen](/docs/new-architecture/codegen)** runs when the app is built, not while it runs. It reads typed specs for modules and views and writes the glue code that connects them to JSI and Fabric.
+- **The main thread** still owns every native view. It applies finished trees from Fabric and catches touches, which it sends back through Fabric as events.
+
+Two more pieces change how these parts behave rather than adding a box to the picture. [Bridgeless mode](/docs/new-architecture/bridgeless) moved the last jobs off the bridge, so it never starts. [Concurrent features](/docs/new-architecture/concurrent-features) let React prepare an update in the background, which Fabric's design makes possible. And the [interop layers](/docs/new-architecture/interop-layers) let modules and views written for the old architecture run inside this one.
+
+## What each piece rests on
+
+The pieces weren't independent rewrites. Each one needed another to exist first, which is why they arrived in this order and why most only work together.
+
+<Diagram
+  name="new-architecture/index/what-rests-on-what"
+  alt="A dependency diagram. At the bottom, a wide purple box: JSI, on top of Hermes. Arrows go up from it to two purple boxes, Fabric on the left and TurboModules on the right. Between them sit two dashed boxes, a grey one, Codegen at build time, and a purple one, Interop layers: old modules, views, each with dashed arrows pointing into both Fabric and TurboModules. Above Fabric, an orange box: Concurrent features: transitions, Suspense, with an arrow from Fabric. Above TurboModules, a purple box: Bridgeless mode: the bridge never starts, with arrows from both TurboModules and Fabric. Caption: each arrow points from a piece to what it makes possible. Codegen and the interop layers plug code into Fabric and TurboModules. Bridgeless needs both."
+/>
+
+- **JSI comes first.** Without direct calls, a renderer can't read layout back right away and a module can't answer in the same line. Fabric and TurboModules are both built on it.
+- **Codegen serves both.** Fabric needs to know each native view's props and events, and the TurboModule system needs to know each module's methods and types. Codegen writes that from one typed spec, at build time.
+- **Concurrent features need Fabric.** React can only pause or throw away a render if nothing on screen changes until the commit. Fabric builds each update as a new tree in C++ and shows it only when it's finished, which gives React that room. The old renderer created native views during render, so it couldn't.
+- **Bridgeless needs both.** As long as views or modules still went over the bridge, it had to start. Once Fabric and TurboModules covered them, the remaining jobs, like timers and starting your app, could move to JSI too.
+- **The interop layers bridge the gap.** They wrap old modules and views so Fabric and the TurboModule system can use them. The wrapped code keeps its old limits, but apps could switch before every library did.
+
+[Timeline](/docs/history/timeline) has when each piece landed, became the default and became the only option.
+
+## Where you meet each piece
+
+Most of the New Architecture works underneath your code. This is where each piece shows up when you build an app.
+
+| Piece | Where you meet it |
+| --- | --- |
+| [JSI](/docs/new-architecture/jsi) | Libraries that answer without `await`, like a storage read that returns a value. You rarely write JSI code yourself. |
+| [Fabric](/docs/new-architecture/fabric) | Every `<View>` and `<Text>`. Also reading layout right away, with a ref's `getBoundingClientRect()` in `useLayoutEffect`. |
+| [TurboModules](/docs/new-architecture/turbomodules) | `TurboModuleRegistry.getEnforcing` in a module's spec, and the error it throws when the module isn't in the build. |
+| [Codegen](/docs/new-architecture/codegen) | A `codegenConfig` block in a library's `package.json`, and build errors when a native side doesn't match its spec. |
+| [Bridgeless mode](/docs/new-architecture/bridgeless) | Nowhere, in most apps. `global.RN$Bridgeless` is `true` on every app on 0.82 or later. |
+| [Concurrent features](/docs/new-architecture/concurrent-features) | `startTransition`, `useDeferredValue` and `Suspense`, often called for you by navigation and data libraries. |
+| [Interop layers](/docs/new-architecture/interop-layers) | Older libraries that still work, but keep habits like answering through callbacks. |
+
+## What didn't change
+
+The New Architecture replaced how the two sides talk, not how the app is shaped. Some things work exactly as before, and they explain most performance problems you'll still meet.
+
+- **The JavaScript thread still runs one thing at a time.** Rendering, commits, sync module calls and your own code all share it. A long task there delays taps and updates the same as it always did. [Threads](/docs/foundations/threads) covers why.
+- **Native code still calls JavaScript by queueing.** An event or a Promise result reaches JavaScript through JSI, but it still waits for the JavaScript thread to be free.
+- **The main thread still owns native views.** Fabric only touches them during the mount, and a busy main thread still drops frames.
+- **Layout is still flexbox, worked out by Yoga.** It moved from a shadow thread into the commit, but the rules are the ones on [Layout](/docs/foundations/layout).
+- **Hermes is still the engine.** JSI is an interface the engine implements, not a new engine.
+
+## Related
+
+<Cards>
+  <Card title="Fabric" href="/docs/new-architecture/fabric" description="What happens in render, commit and mount, and which thread each runs on." />
+  <Card title="TurboModules" href="/docs/new-architecture/turbomodules" description="How native modules load lazily, and which thread each call runs on." />
+  <Card title="Codegen" href="/docs/new-architecture/codegen" description="How a typed spec becomes native glue code at build time." />
+  <Card title="Bridgeless Mode" href="/docs/new-architecture/bridgeless" description="What was left of the bridge, and where it went." />
+  <Card title="Interop Layers" href="/docs/new-architecture/interop-layers" description="How libraries written for the old architecture still run." />
+  <Card title="The Original Architecture" href="/docs/history" description="The design this one replaced." />
+</Cards>
+
+## Sources
+
+- [About the New Architecture](https://reactnative.dev/docs/the-new-architecture/landing-page), React Native docs
+- [Render, Commit, and Mount](https://reactnative.dev/architecture/render-pipeline), React Native docs
+- [Threading Model](https://reactnative.dev/architecture/threading-model), React Native docs
+- [Cross Platform Implementation](https://reactnative.dev/architecture/xplat-implementation), React Native docs
+- [The New Architecture is here](https://reactnative.dev/blog/2024/10/23/the-new-architecture-is-here), React Native blog
+- [React Native 0.82](https://reactnative.dev/blog/2025/10/08/react-native-0.82), React Native blog
