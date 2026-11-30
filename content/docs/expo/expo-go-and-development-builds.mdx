@@ -2,3 +2,155 @@
 title: "Expo Go and Development Builds"
 description: "What the difference is, and when you outgrow Expo Go."
 ---
+
+Expo Go and a development build are two native apps that run your JavaScript while you work on it. Expo Go is one app, from the App Store and Google Play, that everyone installs and points at their own project. A development build is a debug build of your own app, with Expo's developer tools added by the `expo-dev-client` library. The Expo docs call it "your own version of Expo Go".
+
+Both load your JavaScript from Metro on your computer, and both update when you save. What differs is the native code underneath: Expo Go carries Expo's, and a development build carries yours.
+
+<Rule>Expo Go and a development build load the same JavaScript, but only a development build carries your app's own native code, so you need a new one only when that native code changes.</Rule>
+
+<HelpsToKnow>
+
+- [Native Code in Your App](/docs/foundations/native-code): the JavaScript bundle, the native binary, and why native changes need a new build.
+- [Development and Release Builds](/docs/foundations/development-and-release-builds): what a debug build has that a release build doesn't.
+- [Metro and the Bundle](/docs/foundations/metro-and-the-bundle): how the app downloads your JavaScript from your computer.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Your JavaScript can't run on a phone by itself. It needs a native app around it: React Native, Hermes, and the native code of every library you use. Building that app takes Xcode or Android Studio and several minutes, and a new project has nothing to build yet.
+
+Expo Go skips that step. It's a native app that Expo has already built, with React Native and the Expo SDK's native modules inside. You install it from the store, scan a QR code, and your JavaScript runs on it a few seconds later. No native tools needed, not even a Mac for iOS.
+
+The cost is that the binary is the same for everyone. Expo can't put your native code in it, so as soon as your app needs a library Expo Go doesn't contain, or a setting that lives in the native project, Expo Go can't run it. A development build moves that one step back to you: you build the native app yourself, once, with your own native code inside. After that, working on the JavaScript feels the same as in Expo Go.
+
+## When you don't need this
+
+- **You're learning, or trying an idea.** Expo Go is what the Expo docs suggest for this, and it's quicker to start. The docs call it "a playground for students and learners".
+- **Your app doesn't use Expo's tools.** A plain React Native app's debug build already loads JavaScript from Metro and has the developer tools. `expo-dev-client` adds a launcher and a richer dev menu, and you can install it in any React Native app, but you don't have to.
+
+## How it works
+
+<Diagram
+  name="expo/expo-go-and-development-builds/same-js-different-native-code"
+  alt="On your computer, a grey dashed box: Metro, serving your JavaScript, with an arrow labelled loads down to each of two columns. Left column, Expo Go: from the store: an orange box, your JavaScript, then three green boxes: Expo SDK modules only, for one SDK version; Expo Go's tools: project list, dev menu; Expo Go's own name, icon and bundle ID. Right column, Development build: built by you: an orange box, your JavaScript, then three green boxes: every native library you installed; expo-dev-client: launcher, dev menu; your app's name, icon, scheme and bundle ID. Caption: both load the same JavaScript from Metro. The native code underneath is what differs, and it decides which libraries and settings work."
+/>
+
+### Expo Go: one binary for everyone
+
+Expo Go contains React Native, the Expo SDK's native modules, and its own screens for finding and opening projects. That's all the native code it will ever have. Your JavaScript can use any of it, plus any library written only in JavaScript, because that code travels in the bundle.
+
+Each build of Expo Go supports exactly one Expo SDK version, and the one in the stores supports only the latest. Your project's SDK version comes from the version of the `expo` package in `package.json`. When the two don't match, Expo Go refuses to open the project.
+
+Expo Go also runs as itself: its own app name, icon and bundle identifier. Anything the operating system ties to your app's identity, such as push notifications, links that open your app, or sign-in providers that redirect back to it, is either missing or behaves differently in Expo Go.
+
+### A development build: your app, with Expo's tools
+
+A development build is your app compiled in debug mode, so everything native is yours: every library you installed, your app config, your icon, your scheme and your bundle identifier. `expo-dev-client` adds three things on top of React Native's own developer tools:
+
+- **A launcher**, the first screen you see, which finds development servers on your network and lets you switch between them, or open a published update, without rebuilding.
+- **A developer menu** with extra tools, such as a network request inspector.
+- **Settings** for how it starts, such as opening the last project straight away instead of the launcher.
+
+A development build is still a debug build. It's slower than a release build and isn't what you submit to the stores. [Development and Release Builds](/docs/foundations/development-and-release-builds) covers what changes in release.
+
+### Opening a project
+
+`npx expo start` starts Metro and prints a QR code. The code holds a URL that points at your computer, and the phone app opens it, downloads a manifest that describes the project, and then downloads the JavaScript bundle.
+
+Which app the URL opens depends on the project. If `expo-dev-client` is installed, Expo CLI targets your development build, and the URL uses your app's own scheme (by default `exp+` followed by your project's slug). Otherwise it targets Expo Go, with an `exp://` URL. You can override the choice:
+
+```sh title="Choosing the app that opens"
+npx expo start              # development build if expo-dev-client is installed, else Expo Go
+npx expo start --go         # always Expo Go
+npx expo start --dev-client # always the development build
+# While it runs, press s to switch between the two.
+```
+
+## When you outgrow Expo Go
+
+You need a development build as soon as your app needs any of these:
+
+- **A library with its own native code** that isn't part of the Expo SDK. Its JavaScript loads in Expo Go, then fails when it calls native code that isn't there. Firebase's React Native libraries are a common example.
+- **Changes to the native project**, such as a config plugin, permissions, or anything else in your app config that ends up in `Info.plist` or `AndroidManifest.xml`.
+- **Your app's own identity**: its name, icon and splash screen, App Links and Universal Links, and sign-in flows that redirect back to your app.
+- **Remote push notifications.** They're unavailable in Expo Go on Android since Expo SDK 53, and the Expo docs recommend testing them in a development build on both platforms.
+- **A different Expo SDK version** from the one Expo Go supports.
+
+For an app you plan to ship, the Expo docs recommend starting with a development build rather than waiting to hit one of these. The usual moment teams switch is the first library from the list above.
+
+## When to make a new build
+
+<Diagram
+  name="expo/expo-go-and-development-builds/reload-or-rebuild"
+  alt="Two dashed bands. Stays in the JavaScript bundle: three orange boxes, edit JavaScript or TypeScript, add images, fonts and other assets, install a library with no native code, with an arrow down to a blue box: save, Fast Refresh or a reload picks it up. Changes the native binary: four green boxes, install or update a library with native code, change the app config: icon, name, permissions, add or change a config plugin, upgrade the Expo SDK, with an arrow down to a blue box: make a new development build, then reload. Caption: JavaScript changes reach the build you already have. Native changes need a new build, and Expo Go can't take them at all."
+/>
+
+One development build serves every change that stays in the JavaScript bundle: your code, images and fonts, and libraries written only in JavaScript. You save, and Fast Refresh or a reload picks the change up.
+
+A change to the native side needs a new build:
+
+- installing or updating a library that contains native code
+- changing the app config, or adding or changing a config plugin
+- upgrading the Expo SDK
+
+You can make the build on your computer or in the cloud:
+
+```sh title="Making a development build"
+npx expo install expo-dev-client
+
+# On your computer, with Xcode or Android Studio installed
+npx expo run:ios
+npx expo run:android
+
+# In the cloud, with Expo's build service
+eas build --profile development --platform ios
+eas build --profile development --platform android
+```
+
+The `run` commands generate the `ios/` and `android/` folders first if they're missing, then build and install the app on a simulator or emulator (add `--device` for a phone). A cloud build uses the `development` profile in `eas.json`, which sets `developmentClient: true`. Teammates can install the same cloud build from its link, so only the person who changes native code has to build. An iOS build for a real device needs a paid Apple Developer account, and a build made for the simulator only runs on the simulator.
+
+Deciding whether a change touched the native side isn't always obvious when a library update is involved. Expo's fingerprint tool (`@expo/fingerprint`) hashes everything native about a project, including native dependencies, native files and configuration, so two builds with the same fingerprint can run the same JavaScript. If the fingerprint changed, you need a new build.
+
+## Common pitfalls
+
+### "Project is incompatible with this version of Expo Go"
+
+Expo Go opens with an error about its version instead of your app. The project's Expo SDK version doesn't match the one your Expo Go supports, usually because Expo Go updated from the store and the project didn't, or the other way round. **Upgrade the project to the latest SDK, or install a matching Expo Go.** On simulators, emulators and Android phones you can install older versions from expo.dev/go. On an iPhone, SDK 54 and later can be installed through TestFlight with `eas go`, which needs an Apple Developer account. A development build avoids the problem, because it's built for your SDK version.
+
+### A new library fails in a development build you already had
+
+You installed a library with native code, reloaded, and the app fails with a missing native module, even though you use a development build. The library's JavaScript arrived with the reload, but its native code isn't in the build on your phone. **Make a new development build after installing anything with native code.** [Native Code in Your App](/docs/foundations/native-code) covers why a reload can't add native code.
+
+### Notifications, links or sign-in behave differently in Expo Go
+
+A sign-in redirect never returns to the app, a link opens Expo Go instead of your app, or push notifications don't arrive. These features depend on your app's identity, and Expo Go has its own. The Expo docs warn that Expo Go doesn't accurately simulate notifications, OAuth, deep or universal links, or anything that passes an API key to native code. **Test these in a development build.**
+
+### The QR code opens the wrong app
+
+Scanning the code opens Expo Go when you wanted your development build, or the other way round. Expo CLI picks the target from whether `expo-dev-client` is installed. **Press `s` in the terminal to switch, or start with `--dev-client` or `--go`.**
+
+## Related
+
+<Cards>
+  <Card title="Development and Release Builds" href="/docs/foundations/development-and-release-builds" description="What changes between the build you work in and the one users run." />
+  <Card title="Native Code in Your App" href="/docs/foundations/native-code" description="Why adding native code always needs a new build." />
+  <Card title="Config Plugins" href="/docs/expo/config-plugins" description="Changing the generated native projects in code." />
+  <Card title="EAS Build and Submit" href="/docs/expo/eas-build-and-submit" description="Build profiles, and building in the cloud." />
+</Cards>
+
+## Sources
+
+- [Introduction to development builds](https://docs.expo.dev/develop/development-builds/introduction/), Expo docs ("your own version of Expo Go", when to rebuild)
+- [Use a development build](https://docs.expo.dev/develop/development-builds/use-development-builds/), Expo docs (launcher, connecting to a dev server, rebuilding for native libraries)
+- [Development builds FAQ](https://docs.expo.dev/develop/development-builds/faq/), Expo docs (limits of Expo Go)
+- [Development workflows](https://docs.expo.dev/develop/development-builds/development-workflows/), Expo docs (what one build can load, development build URL scheme)
+- [Share with your team](https://docs.expo.dev/develop/development-builds/share-with-your-team/), Expo docs
+- [expo-dev-client](https://docs.expo.dev/versions/latest/sdk/dev-client/), Expo SDK reference (launcher, dev menu, settings)
+- [Set up your environment](https://docs.expo.dev/get-started/set-up-your-environment/), Expo docs (Expo Go as a playground)
+- [Expo CLI](https://docs.expo.dev/more/expo-cli/), Expo docs (`--go`, `--dev-client`, the `s` key)
+- [Expo Go version mismatch](https://docs.expo.dev/troubleshooting/expo-go-version-mismatch/), Expo docs (one SDK per build, older versions, `eas go`)
+- [Notifications](https://docs.expo.dev/versions/latest/sdk/notifications/), Expo SDK reference (push unavailable in Expo Go on Android from SDK 53)
+- [Expo Go vs development builds](https://expo.dev/blog/expo-go-vs-development-builds), Expo blog, September 2024 (features Expo Go doesn't simulate)
+- [Fingerprint](https://docs.expo.dev/versions/latest/sdk/fingerprint/), Expo SDK reference
