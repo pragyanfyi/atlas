@@ -2,3 +2,125 @@
 title: "Expo Is the Default"
 description: "Why React Native recommends a framework, and what Expo changed for the community."
 ---
+
+Expo is an open-source framework for React Native. It's a set of tools and libraries around React Native: a command line tool that runs Metro and builds the app, a library of native modules, a file-based router, and a way to generate the native `ios/` and `android/` projects instead of keeping them by hand. Next to it, Expo offers optional cloud services, free up to a limit, that build, submit and update apps.
+
+An Expo app isn't a different kind of app. It runs the same React Native, on the same Hermes engine and the same New Architecture, as an app made without Expo. What Expo changes is how you start the app, add native code to it, build it and ship it. It's also what the React Native team recommends for every new app.
+
+<Rule>Expo is a framework around React Native, not a different runtime, so an Expo app runs the same React Native underneath and Expo only changes how you set it up, build it and ship it.</Rule>
+
+<HelpsToKnow>
+
+- [What React Native Is](/docs/foundations/what-is-react-native): JavaScript that drives real native views.
+- [Native Code in Your App](/docs/foundations/native-code): the JavaScript bundle, the native binary, and why native changes need a new build.
+- [Development and Release Builds](/docs/foundations/development-and-release-builds): the builds you'll meet, including Expo Go and development builds.
+
+</HelpsToKnow>
+
+## What Expo adds
+
+<Diagram
+  name="expo/index/what-expo-adds"
+  alt="Three bands. Inside the app, a stack of four boxes: two orange, your screens and components, then Expo Router and Expo SDK libraries: navigation, camera, files, updates; one purple, React Native: Hermes, JSI, Fabric, TurboModules; one green, iOS and Android. On your computer, a grey dashed box: Expo CLI: starts Metro, generates ios/ and android/, runs config plugins, builds, with an arrow into the app labelled makes. In the cloud, optional, a grey dashed box: Expo services: build, submit to the stores, ship updates, with an arrow into the app labelled ships. Caption: everything on the left ships inside your app. The grey parts are tools that make and deliver it, and each one is optional. React Native in the middle doesn't change."
+/>
+
+Expo adds pieces in three places, and only one of them ends up inside the app.
+
+- **Libraries in the app.** The Expo SDK is a set of native modules for things most apps need, like the camera, files, notifications and updates, built to work together on each Expo SDK version. [Expo Router](/docs/expo/expo-router) adds navigation based on files. You can write your own modules with the [Expo Modules API](/docs/expo/expo-modules-api).
+- **Tools on your computer.** The Expo CLI (`npx expo`) starts Metro, generates the native projects with [Continuous Native Generation](/docs/expo/continuous-native-generation), applies [config plugins](/docs/expo/config-plugins) to them, and builds and runs the app. A [development build](/docs/expo/expo-go-and-development-builds) is your app with Expo's developer tools added.
+- **Services in the cloud.** Expo's hosted services build the app on Expo's servers, submit it to the stores, and send [over-the-air updates](/docs/expo/eas-update) to installed apps. They were called EAS (Expo Application Services) until recently and are now called Expo services, but the `eas` command and the `eas.json` file kept the old name. They're optional: you can build on your own machine or your own CI instead.
+
+The Expo docs say all of these are optional and work independently. They also work in an app that wasn't started with Expo: the `expo` package and CLI work in any React Native app.
+
+## Why React Native recommends a framework
+
+React Native itself is a runtime and a set of core components. A real app needs much more: navigation between screens, access to the camera and files, a way to upgrade the native projects between React Native versions, versions of every library that work together, and native build tools.
+
+In 2024, the React Native team wrote that "you're either using a framework or you're building your own framework". Every team that starts with React Native alone ends up picking a navigation library, matching library versions by hand, and maintaining `ios/` and `android/` projects through every upgrade. A framework does that work once, for everyone.
+
+So since June 2024, the React Native docs recommend starting every new app with a framework, and Expo is the only one they name. Starting without one is still supported. The docs keep a separate guide for it, using `npx @react-native-community/cli init`, for teams with needs a framework doesn't serve or who prefer to build their own. The old `react-native init` command was deprecated in React Native 0.75 and stopped working in 0.77, and the release notes point to `npx create-expo-app` first.
+
+## When you don't need Expo
+
+Most new apps should start with Expo. A few cases are different:
+
+- **You're adding React Native to an existing native app.** The native project is already there and owned by your iOS and Android code. React Native's guide to integrating with existing apps covers this. You can still use Expo's libraries inside it.
+- **You need full control of the native projects.** Some teams change `ios/` and `android/` so much that generating them adds nothing. You can keep the folders in git and still use Expo's CLI, libraries and services, without Continuous Native Generation.
+- **You're building your own framework.** Large companies sometimes have their own build system, native libraries and release tools. That's the case the React Native docs mean by "prefer to write your own framework".
+
+## Before and after
+
+Expo didn't always mean what it means now. It started in 2015, before React Native was publicly released, and for years choosing it came with a trade.
+
+<Diagram
+  name="expo/index/before-and-after"
+  alt="Two halves split by a dashed line. Left, Before: about 2015 to 2020. An orange box, Expo: runs in Expo Go, no native folders, and a green box, Plain React Native: your own ios/ and android/, by hand, joined by a red arrow labelled eject: one way. Under Expo, a red box: a library with native code? Eject first. Under plain React Native, a red box: each upgrade: merge template changes by hand. Note: pick a path at the start. Only one of them let you add native code. Right, Now: a grey dashed box, app config and config plugins, with arrows down to green boxes: generated ios/ and android/, then development build: your own Expo Go, then release build. Note: one path. Add any library, and regenerate the folders. Caption: Expo used to mean giving up custom native code. Now the native folders are generated from your config, so one project can have both."
+/>
+
+**Before.** A new app picked one of two paths at the start.
+
+- **An Expo app** had no `ios/` or `android/` folders. During development it ran inside Expo Go, an app from the store with a fixed set of native modules. It was quick to start, but you couldn't add a library with its own native code.
+- **A plain React Native app** had its own native projects, which you owned and changed by hand. You could add any library, but every React Native upgrade meant merging the template's native changes into your projects yourself.
+
+Moving from the first path to the second was called **ejecting**. It gave you the native folders, but you couldn't go back, and from then on you maintained them like any plain React Native app. So a single library that Expo Go couldn't run was enough to push a team off Expo's path for good.
+
+**What changed.** Between 2020 and 2022, Expo removed the reason to choose:
+
+- **Builds for any app (December 2020).** Expo's cloud builds started to support any React Native app, not only apps that fit inside Expo Go.
+- **Prebuild replaced ejecting (Expo SDK 41, April 2021).** `npx expo prebuild` generates the native folders from your app config whenever they're needed. Config plugins change the generated projects in code, so a library can add its own native setup without you editing `Info.plist` or `build.gradle`.
+- **Development builds.** Instead of Expo Go, you build your own version of it with your app's native code inside, and keep the same fast development loop.
+- **Ejecting retired (Expo SDK 46, August 2022).** `expo eject` was fully deprecated. Expo no longer separates "managed" and "bare" projects. Every Expo project uses the same model, whether its native folders are generated or kept in git.
+
+**After.** A new Expo project generates `ios/` and `android/` when it builds and adds them to `.gitignore`. Adding a library with native code means installing it and making a new development build. Upgrading means bumping the Expo SDK version and generating the folders again from a fresh template, instead of merging native changes by hand.
+
+That's what made the React Native team's 2024 recommendation possible. A framework that blocked native code couldn't be the default. One that generates native code from your config could.
+
+## Where each part is covered
+
+Each part of Expo has its own page in this section.
+
+| Part | What it does |
+| --- | --- |
+| [Expo Go and Development Builds](/docs/expo/expo-go-and-development-builds) | Running your app during development, with Expo's native code or your own. |
+| [Continuous Native Generation](/docs/expo/continuous-native-generation) | Generating `ios/` and `android/` from your config instead of keeping them. |
+| [Config Plugins](/docs/expo/config-plugins) | Changing the generated native projects in code. |
+| [Expo Modules API](/docs/expo/expo-modules-api) | Writing native modules and views in Swift and Kotlin. |
+| [Expo Router](/docs/expo/expo-router) | Navigation from the files in your `app/` folder. |
+| [EAS Build and Submit](/docs/expo/eas-build-and-submit) | Building release apps in the cloud and sending them to the stores. |
+| [EAS Update](/docs/expo/eas-update) | Replacing the JavaScript bundle in apps that are already installed. |
+
+## Common pitfalls
+
+### Expo Go can't run a library you installed
+
+The app works in Expo Go until you add a library, then it fails with a missing native module. Expo Go only contains Expo's own native code. **Make a [development build](/docs/expo/expo-go-and-development-builds)**, which includes the native code of every library you install. Expo Go is for trying things out, not for building your app.
+
+### Native changes disappear after a build
+
+You edited a file in `ios/` or `android/` and the change is gone after the next cloud build or `npx expo prebuild --clean`. With Continuous Native Generation those folders are generated, not kept. **Make the change in the app config or a [config plugin](/docs/expo/config-plugins)**, or stop generating the folders and keep them in git.
+
+### Advice about "ejecting" or the "managed workflow"
+
+Older answers say Expo can't use native code, or that you have to eject to add a library. Those describe Expo before 2021. **Look for answers that mention prebuild, config plugins or development builds**, and check the date before following an old guide.
+
+## Related
+
+<Cards>
+  <Card title="Native Code in Your App" href="/docs/foundations/native-code" description="Why adding native code always needs a new build." />
+  <Card title="Development and Release Builds" href="/docs/foundations/development-and-release-builds" description="What changes between the build you develop in and the one users run." />
+  <Card title="Continuous Native Generation" href="/docs/expo/continuous-native-generation" description="Generating the native projects instead of keeping them." />
+  <Card title="Upgrading" href="/docs/shipping/upgrading" description="Moving to a new React Native or Expo SDK version." />
+</Cards>
+
+## Sources
+
+- [Get Started with React Native](https://reactnative.dev/docs/environment-setup), React Native docs (framework recommendation, Expo)
+- [Use a framework to build React Native apps](https://reactnative.dev/blog/2024/06/25/use-a-framework-to-build-react-native-apps), React Native blog, June 2024
+- [Get Started Without a Framework](https://reactnative.dev/docs/getting-started-without-a-framework), React Native docs
+- [React Native 0.77](https://reactnative.dev/blog/2025/01/21/version-0.77), React Native blog (`react-native init` deprecation completed)
+- [Core concepts](https://docs.expo.dev/core-concepts/), Expo docs
+- [Frequently asked questions](https://docs.expo.dev/faq/), Expo docs (cloud builds for any app in December 2020, prebuild in SDK 41, eject deprecated in SDK 46)
+- [Continuous Native Generation](https://docs.expo.dev/workflow/continuous-native-generation/), Expo docs
+- [Glossary of terms](https://docs.expo.dev/more/glossary-of-terms/), Expo docs (managed and bare workflows deprecated)
+- [From EAS to Expo services](https://docs.expo.dev/eas-to-expo/), Expo docs (renamed services, `eas` command unchanged)
+- [About Expo](https://expo.dev/about) (founded 2015)
