@@ -2,3 +2,203 @@
 title: "Expo Build and Submit"
 description: "What happens between your code and a store-ready binary."
 ---
+
+Expo Build (formerly EAS Build) is Expo's hosted service for building your app. It takes your project, compiles it on Expo's servers and gives back an installable, signed app: an `.aab` or `.apk` for Android, an `.ipa` for iOS. Expo Submit (formerly EAS Submit) takes that file and uploads it to Google Play Console or App Store Connect.
+
+Both are run with the `eas` command line tool and set up in an `eas.json` file next to `package.json`. They work for any React Native app, not only apps made with Expo's other tools, and you can use one without the other.
+
+<Rule>A cloud build starts on a fresh server with only the files you upload and what's stored with Expo, so anything that exists only on your computer, such as an ignored `.env` file or a signing key, isn't part of the build.</Rule>
+
+<HelpsToKnow>
+
+- [Native Code in Your App](/docs/foundations/native-code): the JavaScript bundle and the native binary, and why the binary needs a build.
+- [Development and Release Builds](/docs/foundations/development-and-release-builds): what changes between the build you work in and the one users run.
+- [Continuous Native Generation](/docs/expo/continuous-native-generation): how `ios/` and `android/` are generated from your config.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Building a release app by hand takes a lot that has nothing to do with your code. iOS needs a Mac with the right Xcode version. Android needs the right JDK, SDK and NDK. Both need signing: a keystore for Android, a certificate and a provisioning profile for iOS, made through each store's developer portal.
+
+When all of that lives on one computer, so does the ability to ship. The build works on one laptop and fails on another because a tool version differs. The keystore sits in someone's home folder. Only the person with the Mac and the Apple account can make an iOS release.
+
+Expo Build moves the build to a clean machine that's set up the same way every time, picks tool versions to match your Expo SDK, and keeps the signing credentials on Expo's servers, so anyone on the team can start a build, even without a Mac. Expo Submit does the same for the last step: it uploads the binary from any operating system, without Xcode, Transporter or a browser session in Play Console.
+
+## When you don't need this
+
+- **You already have a release pipeline.** A CI setup that builds and signs with Gradle, Xcode or fastlane does the same job. Expo Build is a hosted version of it, not something your app needs.
+- **Your source can't leave your machines.** A cloud build uploads your project to Expo. `eas build --local`, covered below, runs the same steps on your own computer or CI instead.
+- **You're only building to develop.** `npx expo run:ios` and `npx expo run:android` build and install a development build locally, with no account and no upload.
+
+## How it works
+
+<Diagram
+  name="expo/expo-build-and-submit/where-the-build-runs"
+  alt="Two dashed bands. The top band, On your computer, holds two orange boxes joined by an arrow: app config plus eas.json profile, then Project archive: files Git doesn't ignore. Next to them a red dashed box: Left behind: .env, node_modules, anything else Git ignores. A blue arrow labelled upload goes from the archive down into the lower band. A grey box, Stored with Expo: signing credentials, environment variables, build numbers, also points into the lower band. The lower band, A fresh build server: Linux for Android, macOS for iOS, holds a row of five boxes joined by arrows: Install packages in grey, Prebuild, if no ios/ android/ in green, Bundle JS with Metro in orange, Compile and sign with Gradle or Xcode in green, and .aab / .apk or .ipa in green. Caption: The build server starts empty. It sees only the archive you upload and what's stored with Expo, then runs the same native build you'd run yourself."
+/>
+
+`eas build` does part of its work on your computer and the rest on a build server.
+
+**On your computer**, the `eas` tool reads your app config and the build profile you chose, checks or creates the signing credentials, and packs your project into an archive. The archive is your Git working copy, including uncommitted changes, minus everything your `.gitignore` files exclude and minus `node_modules`. An `.easignore` file, if you add one, replaces `.gitignore` for this. The archive is uploaded, and Expo deletes it once the build is done.
+
+**On the server**, every build gets a fresh machine: Linux for Android, macOS for iOS. It unpacks the archive, installs your packages and runs `npx expo-doctor`. If the archive has no `ios/` or `android/` folder, which is the default for a project using Continuous Native Generation, it runs `npx expo prebuild` to generate them. Then it runs the same native build you'd run yourself: `pod install` and Xcode (through fastlane) for iOS, Gradle for Android. That build bundles your JavaScript with Metro and compiles it to Hermes bytecode, then compiles and signs the native app. The finished file is stored with Expo, with a link you can install from or submit.
+
+Because the server starts empty, a cloud build tells you whether your project builds from what's in Git, plus what you've stored with Expo. That's stricter than your own computer, where an ignored file you created months ago can quietly make a build work.
+
+### What gets uploaded
+
+| On your computer | In the cloud build? |
+| --- | --- |
+| Committed and uncommitted files | Yes |
+| Files listed in `.gitignore`, such as `.env` | No |
+| `node_modules` | No, packages are installed on the server |
+| `ios/` and `android/` when they're ignored (the default with CNG) | No, prebuild makes them on the server |
+| `ios/` and `android/` when they're committed | Yes, and prebuild is skipped |
+| Signing keys you made yourself | No, unless they're stored with Expo or listed in `credentials.json` |
+
+If the build needs a file you can't commit, such as `google-services.json`, upload it to Expo as a file environment variable and read its path in your app config.
+
+Your package manager's lifecycle scripts run on the server too. Expo Build adds its own: `eas-build-pre-install`, `eas-build-post-install` and `eas-build-on-success` in `package.json` let you run commands at those points in the build.
+
+## Build profiles
+
+A build profile is a named set of settings in `eas.json`. `eas build --profile <name>` picks one, and without `--profile` it uses `production`. A new project starts with three:
+
+```json title="eas.json"
+{
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal"
+    },
+    "preview": {
+      "distribution": "internal"
+    },
+    "production": {}
+  }
+}
+```
+
+The names are only names. What decides the kind of build is the settings:
+
+| Setting | What it changes |
+| --- | --- |
+| `developmentClient: true` | Builds a debug app with `expo-dev-client`: Gradle's `assembleDebug`, Xcode's `Debug` configuration. That's a [development build](/docs/expo/expo-go-and-development-builds). |
+| `distribution: "internal"` | Makes a file testers install from a link. Android builds an `.apk`. iOS signs with an ad hoc profile that lists the devices allowed to install it. |
+| `distribution: "store"` (the default) | Makes a file for the stores. Android builds an `.aab`, which only Google Play can install. iOS signs for the App Store. |
+| `environment` | Which set of environment variables stored with Expo the build gets: `development`, `preview` or `production`. |
+| `extends` | Copies another profile's settings, so shared ones are written once. |
+
+Without `environment`, the build picks one from the other settings: `production` for store builds, `development` for development builds, and `preview` for the rest.
+
+Profiles also set tool versions (`node`, `image` for the Xcode and OS versions), the update channel the app listens to, and a `ios.simulator: true` option that builds an app for the iOS Simulator instead of a phone.
+
+## Signing and credentials
+
+Every app the stores accept is signed, and each platform signs differently:
+
+- **Android** signs with a key in a keystore file. With Play App Signing, which Google Play turns on for new apps, that's an upload key: Google re-signs the app with its own key before users get it, and a lost upload key can be reset through Google support.
+- **iOS** signs with a distribution certificate, which belongs to your Apple developer account, and a provisioning profile, which belongs to one app and says how it may be installed: from the App Store, or on a list of registered devices.
+
+By default the credentials are remote: the first `eas build` offers to make them and stores them with Expo. For iOS, that step asks you to sign in to your Apple developer account. After that, anyone on the Expo project can start an iOS build with only their Expo account. `eas credentials` shows, replaces and downloads them.
+
+If you'd rather keep them yourself, set `credentialsSource: "local"` in the profile and list the files in a `credentials.json` at the project root. Keep that file and the keys it points to out of Git.
+
+<UnderTheHood title="how signing gets in without your keys in the repo">
+
+On Android, the build server writes your keystore and a `credentials.json` into the project, then adds an `eas-build.gradle` file that sets the release signing config from them. Any signing config in your own `build.gradle` is replaced for the build. On iOS, it creates a new keychain, imports the distribution certificate, installs the provisioning profile, and writes a fastlane `Gymfile` with the export options if you don't have one. `eas build --local` does the same on your machine.
+
+</UnderTheHood>
+
+## Environment variables and version numbers
+
+Your `.env` file usually stays on your computer, so a cloud build doesn't see it. Variables for cloud builds are stored with Expo, per environment, with `eas env:set` or the Expo dashboard. `eas env:pull` copies one environment into a local `.env` for development, so both use the same values.
+
+Each variable has a visibility: plain text, sensitive or secret. Secret only means the value can't be read back from Expo's website or the `eas` tool, and is hidden in build logs. It doesn't protect a value that ends up in your app. An `EXPO_PUBLIC_` variable is written into the JavaScript bundle as plain text, and anyone with the app can read it.
+
+Version numbers come in two kinds. `version` is the one users see in the store. `android.versionCode` and `ios.buildNumber` are build numbers, and each upload to a store needs a new one. With `appVersionSource: "remote"` in `eas.json` and `autoIncrement: true` in the production profile, Expo stores the build numbers and raises them on every build. [Versions in the Wild](/docs/shipping/versions-in-the-wild) covers what those numbers mean once users run several of your builds.
+
+## Building on your own machine
+
+`eas build --local` runs the same build steps on your computer instead of a server. It's the way to debug a cloud build that fails, or to use Expo's build setup where your code can't be uploaded. It still talks to Expo to check the project and download credentials stored there.
+
+It doesn't set up the machine for you. You install Node, your package manager, the Android SDK and NDK, and on a Mac, Xcode, CocoaPods and fastlane. The `node` and `image` settings in the profile are ignored, there's no build cache, and secret variables aren't available, so set them in your shell.
+
+To build a release app without any of the build service, generate the native folders and build them with Xcode and Gradle as you would any native project. [Development and Release Builds](/docs/foundations/development-and-release-builds) has the commands.
+
+## Submitting to the stores
+
+<Diagram
+  name="expo/expo-build-and-submit/from-build-to-store"
+  alt="Two columns split by a dashed line. Left, Expo Submit: a green box, .aab, points to a grey box, Google Play Console, your chosen track (internal by default). Below, a green box, .ipa, points to a grey box, App Store Connect, then TestFlight, after Apple processes it. Each grey box points across the line to a grey dashed box on the right, In the store, by you: Store listing, promote, roll out to users for Android, and Metadata, screenshots, submit for App Review for iOS. A blue note: Needs: a Google service account key, or an Apple login / App Store Connect API key. A red note: Every upload needs a new build number. A reused one is rejected. Caption: Submit uploads a signed binary. Testers can get it from there, but nothing reaches the public until you release it in the store."
+/>
+
+`eas submit` uploads one signed binary to one store. It picks the latest build from Expo Build, or any `.aab` or `.ipa` you give it with `--path`, wherever it was built. Settings live in a `submit` section of `eas.json`, with profiles named like build profiles.
+
+- **Google Play.** Create the app in Play Console first, and give Expo a Google service account key that's allowed to upload. Submit sends the `.aab` to a track: internal testing by default, or alpha, beta or production. `releaseStatus` decides whether it rolls out right away, in stages, or waits as a draft.
+- **App Store.** Submit signs in with your Apple account the first time, or uses an App Store Connect API key, and creates the app in App Store Connect if it doesn't exist. The build shows up in TestFlight after Apple processes it, usually in 10 to 15 minutes.
+
+Submit stops at the upload. It doesn't fill in the store listing or screenshots, and it doesn't send the app for review or release it. On iOS, you pick the build for an App Store version and submit it for App Review in App Store Connect. On Android, a new app stays a draft in Play Console until its listing and setup tasks are done.
+
+`eas build --auto-submit` starts the submission when the build finishes, using the submit profile with the same name as the build profile.
+
+## Common pitfalls
+
+### The cloud build can't find a value from .env
+
+The app works locally, but the cloud build fails or runs with `undefined` where an environment variable should be. The `.env` file is ignored by Git, so it was never uploaded. **Store the variables with Expo for the build's environment, and set `environment` in the build profile.**
+
+### A file that exists locally is missing on the build server
+
+The build fails because `google-services.json`, a certificate or a generated file isn't there. It's listed in `.gitignore`, so it wasn't in the archive. **Commit it if it isn't secret, upload it as a file environment variable if it is, or use an `.easignore` that includes it.**
+
+### The store rejects the upload as a duplicate
+
+Google Play or App Store Connect refuses the binary because its version code or build number was already used. A build number was reused, often because it's set by hand in the app config. **Set `appVersionSource` to `remote` and `autoIncrement` to `true` in the production profile.** If the app is already in a store, run `eas build:version:set` first so the count starts after the last uploaded number.
+
+### A tester can't install an internal iOS build
+
+The install link fails on one person's iPhone. An ad hoc build installs only on devices listed in its provisioning profile when it was built. **Register the device with `eas device:create`, then build again, or re-sign the existing build with `eas build:resign`.**
+
+### The production build won't install on a phone
+
+You download the production build and Android won't install it. It's an `.aab`, which only Google Play can install. **Use a profile with `distribution: "internal"` for builds you install directly**, or set `android.buildType` to `apk`.
+
+### The app was submitted, but users don't have it
+
+`eas submit` succeeded, and the update never reached the store. Submit only uploads: on iOS the build is in TestFlight, and on Android it's on the internal track by default. **Submit the build for App Review in App Store Connect, or promote it to production in Play Console**, or set a `track` and `releaseStatus` in the submit profile.
+
+### An API key marked secret is in the app
+
+A key stored with secret visibility can be found by unpacking the app. Anything in the JavaScript bundle can be read, whatever its visibility was in Expo. **Keep secret keys on your server, and put only values that are safe to publish in `EXPO_PUBLIC_` variables.**
+
+<WhatThisReplaced>
+
+Before Expo Build, Expo's build service was `expo build`, now called the classic build service. It didn't compile your project's native code. It packaged your JavaScript into a prebuilt app that had the same native code as Expo Go, so any library with its own native code was off the table. Expo Build arrived in December 2020 and builds any React Native project. The classic service stopped working on January 4, 2023, and SDK 46 was the last version it supported. [Expo Is the Default](/docs/expo) tells the rest of that story.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Development and Release Builds" href="/docs/foundations/development-and-release-builds" description="What changes between the build you work in and the one users run." />
+  <Card title="Continuous Native Generation" href="/docs/expo/continuous-native-generation" description="Why a cloud build generates ios/ and android/ from your config." />
+  <Card title="Expo Go and Development Builds" href="/docs/expo/expo-go-and-development-builds" description="The development profile, and when you need a new build." />
+  <Card title="Versions in the Wild" href="/docs/shipping/versions-in-the-wild" description="Build numbers, JavaScript versions, and users on old builds." />
+</Cards>
+
+## Sources
+
+- [Expo Build](https://docs.expo.dev/build/introduction/) and [EAS and Expo service names](https://docs.expo.dev/eas-to-expo/), Expo docs (hosted builds for any React Native project; renamed from EAS, `eas` and `eas.json` unchanged)
+- [Android build process](https://docs.expo.dev/build-reference/android-builds/) and [iOS build process](https://docs.expo.dev/build-reference/ios-builds/), Expo docs (local and remote steps, prebuild only for CNG projects, `eas-build.gradle`, keychain and `Gymfile`)
+- [How EAS CLI uploads your project](https://docs.expo.dev/build-reference/project-upload/) and [Ignore files via .easignore](https://docs.expo.dev/build-reference/easignore/), Expo docs (archive contents, `node_modules` excluded, archive deleted after the build)
+- [Configure Expo Build with eas.json](https://docs.expo.dev/build/eas-json/) and [Configuration with eas.json](https://docs.expo.dev/eas/json/), Expo docs (default profiles, `developmentClient`, `distribution`, `buildType`, `credentialsSource`)
+- [Internal distribution](https://docs.expo.dev/build/internal-distribution/), Expo docs (APK on Android, ad hoc device list on iOS, `eas device:create`)
+- [App credentials](https://docs.expo.dev/app-signing/app-credentials/), [Using automatically managed credentials](https://docs.expo.dev/app-signing/managed-credentials/) and [Using local credentials](https://docs.expo.dev/app-signing/local-credentials/), Expo docs
+- [Environment variables in Expo Services](https://docs.expo.dev/eas/environment-variables/) and [Using environment variables](https://docs.expo.dev/eas/environment-variables/usage/), Expo docs (`.env` not uploaded, visibility, default environment per profile)
+- [App version management](https://docs.expo.dev/build-reference/app-versions/), Expo docs (`appVersionSource`, `autoIncrement`, `eas build:version:set`)
+- [Run Expo Build locally with local flag](https://docs.expo.dev/build-reference/local-builds/), Expo docs (limitations of `--local`)
+- [Submit to app stores](https://docs.expo.dev/deploy/submit-to-app-stores/), [Submit to the Google Play Store](https://docs.expo.dev/submit/android/), [Submit to the Apple App Store](https://docs.expo.dev/submit/ios/) and [Automate submissions](https://docs.expo.dev/build/automate-submissions/), Expo docs (tracks, release status, TestFlight, `--auto-submit`)
+- [Frequently asked questions](https://docs.expo.dev/faq/), Expo docs (Expo Build for any React Native app since December 2020)
+- [Classic Build service no longer supported](https://blog.expo.dev/classic-build-service-no-longer-supported-73c82b500f56) and [expo build's final year](https://blog.expo.dev/turtle-goes-out-to-sea-d334db2a6b60), Expo blog (classic service ended January 4, 2023)
