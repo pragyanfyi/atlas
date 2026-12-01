@@ -112,7 +112,7 @@ The release bundle is built for speed:
 
 The bundle is packed inside the app binary. At launch, the app loads it from disk and needs no computer.
 
-This file is also the part of your app an over-the-air update can replace. [EAS Update](/docs/expo/eas-update) ships a new bundle and its images, and the app loads it on a later launch instead of the one it was built with.
+This file is also the part of your app an over-the-air update can replace. [Expo Update](/docs/expo/expo-update) ships a new bundle and its images, and the app loads it on a later launch instead of the one it was built with.
 
 Anything Metro inlines at build time ends up in this file. Expo replaces `process.env.EXPO_PUBLIC_API_URL` with its value while bundling, so the value ships as plain text. Never put a secret in a public variable: anyone with the app can read the bundle.
 
@@ -159,7 +159,7 @@ The app runs with a TypeScript error in it. Metro removes types without checking
 
 <Cards>
   <Card title="The JavaScript Engine" href="/docs/foundations/javascript-engine" description="What Hermes does with the bundle once it's on the phone." />
-  <Card title="EAS Update" href="/docs/expo/eas-update" description="Replacing the bundle in apps that are already installed." />
+  <Card title="Expo Update" href="/docs/expo/expo-update" description="Replacing the bundle in apps that are already installed." />
   <Card title="Expo Go and Development Builds" href="/docs/expo/expo-go-and-development-builds" description="The apps that download a development bundle from Metro." />
   <Card title="Debugging" href="/docs/shipping/debugging" description="How the debugger uses Metro's source maps to show your original code." />
 </Cards>

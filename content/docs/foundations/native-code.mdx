@@ -110,7 +110,7 @@ Everything in the binary is fixed when it's built. A development build, a TestFl
 
 So two kinds of change travel differently:
 
-- **JavaScript changes** reach the app without a build: from Metro in development, or as an [over-the-air update](/docs/expo/eas-update) in production.
+- **JavaScript changes** reach the app without a build: from Metro in development, or as an [over-the-air update](/docs/expo/expo-update) in production.
 - **Native changes** need a new build: adding, removing or upgrading a library with native code, changing a permission in `Info.plist` or `AndroidManifest.xml`, changing the app icon or name, or upgrading React Native itself.
 
 When new JavaScript runs on an old binary, it calls native code that isn't there. For a TurboModule, it fails as soon as the module is looked up:
@@ -130,7 +130,7 @@ So a missing native module usually fails when the file that imports the library 
 
 This is also why [Expo Go](/docs/expo/expo-go-and-development-builds) can't run every app. Expo Go is one prebuilt binary with a fixed set of native libraries. Your JavaScript runs on it, but a library that isn't in it can't be added. A **development build** is your own version of that app, built with your native dependencies.
 
-EAS Update tracks this with a **runtime version**: a label on each build that says which native code it has. An update only goes to builds with a matching runtime version, so a bundle that needs a new library doesn't reach a binary without it.
+Expo Update tracks this with a **runtime version**: a label on each build that says which native code it has. An update only goes to builds with a matching runtime version, so a bundle that needs a new library doesn't reach a binary without it.
 
 ### Your own native code
 

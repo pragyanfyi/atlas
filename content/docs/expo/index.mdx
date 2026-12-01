@@ -28,7 +28,7 @@ Expo adds pieces in three places, and only one of them ends up inside the app.
 
 - **Libraries in the app.** The Expo SDK is a set of native modules for things most apps need, like the camera, files, notifications and updates, built to work together on each Expo SDK version. [Expo Router](/docs/expo/expo-router) adds navigation based on files. You can write your own modules with the [Expo Modules API](/docs/expo/expo-modules-api).
 - **Tools on your computer.** The Expo CLI (`npx expo`) starts Metro, generates the native projects with [Continuous Native Generation](/docs/expo/continuous-native-generation), applies [config plugins](/docs/expo/config-plugins) to them, and builds and runs the app. A [development build](/docs/expo/expo-go-and-development-builds) is your app with Expo's developer tools added.
-- **Services in the cloud.** Expo's hosted services build the app on Expo's servers, submit it to the stores, and send [over-the-air updates](/docs/expo/eas-update) to installed apps. They were called EAS (Expo Application Services) until recently and are now called Expo services, but the `eas` command and the `eas.json` file kept the old name. They're optional: you can build on your own machine or your own CI instead.
+- **Services in the cloud.** Expo's hosted services build the app on Expo's servers, submit it to the stores, and send [over-the-air updates](/docs/expo/expo-update) to installed apps. They were called EAS (Expo Application Services) until recently and are now called Expo services, but the `eas` command and the `eas.json` file kept the old name. They're optional: you can build on your own machine or your own CI instead.
 
 The Expo docs say all of these are optional and work independently. They also work in an app that wasn't started with Expo: the `expo` package and CLI work in any React Native app.
 
@@ -86,8 +86,8 @@ Each part of Expo has its own page in this section.
 | [Config Plugins](/docs/expo/config-plugins) | Changing the generated native projects in code. |
 | [Expo Modules API](/docs/expo/expo-modules-api) | Writing native modules and views in Swift and Kotlin. |
 | [Expo Router](/docs/expo/expo-router) | Navigation from the files in your `app/` folder. |
-| [EAS Build and Submit](/docs/expo/eas-build-and-submit) | Building release apps in the cloud and sending them to the stores. |
-| [EAS Update](/docs/expo/eas-update) | Replacing the JavaScript bundle in apps that are already installed. |
+| [Expo Build and Submit](/docs/expo/expo-build-and-submit) | Building release apps in the cloud and sending them to the stores. |
+| [Expo Update](/docs/expo/expo-update) | Replacing the JavaScript bundle in apps that are already installed. |
 
 ## Common pitfalls
 
