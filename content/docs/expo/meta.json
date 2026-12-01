@@ -8,7 +8,7 @@
     "config-plugins",
     "expo-modules-api",
     "expo-router",
-    "eas-build-and-submit",
-    "eas-update"
+    "expo-build-and-submit",
+    "expo-update"
   ]
 }
