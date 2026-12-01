@@ -2,3 +2,195 @@
 title: "Expo Router"
 description: "How files become routes, and when a folder becomes a navigator."
 ---
+
+Expo Router is a navigation library that builds your app's screens from files. Each file in the `app` folder (at the project root, or in `src/` for projects that use one) is a screen, its path in the folder is its URL, and a file named `_layout` decides how the screens next to it are shown: as a stack, as tabs, or any other way.
+
+It's the navigation Expo recommends for new apps, and the default `create-expo-app` template starts with it. Underneath, it runs on navigators from React Navigation, which Expo Router now ships inside its own package.
+
+<Rule>Expo Router builds the navigation tree from the files in your app folder, so every screen has a URL that can open it directly, even when nothing in your app ever links there.</Rule>
+
+<HelpsToKnow>
+
+- [Metro and the Bundle](/docs/foundations/metro-and-the-bundle): how Metro finds your files and puts them in the bundle.
+- [Native Navigation](/docs/native-ui/native-navigation): native stacks and tabs, and who draws them.
+- [Expo Is the Default](/docs/expo): where Expo Router sits among the rest of Expo.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Before Expo Router, navigation was written as code. You created navigators, nested them inside each other, and registered every screen by name. Opening a screen from a link was a second, separate job: a linking config that mapped each URL pattern to a screen name, by hand. Types for each screen's parameters were a third list.
+
+All three had to agree, and nothing checked that they did. Adding a screen and forgetting its URL meant links to it silently opened the wrong place. Renaming a screen meant finding every string that named it.
+
+Expo Router makes the file system the one list. A file's place in the folder is its screen name, its URL and its position in the navigation tree at the same time, so they can't drift apart. Deep links work for every screen without extra setup, and the same files also give you URLs on the web.
+
+## When you don't need this
+
+- **Your app already runs on React Navigation and it works.** Moving means turning the navigator code into folders and layouts. Do it when you want file-based URLs or the rest of Expo's routing features, not as a cleanup.
+- **The navigation isn't shaped like pages.** A game, a camera app or a single-screen tool with sheets on top gains little from URLs.
+- **Native code owns navigation.** In an app where React Native draws only some screens inside native navigation, the native side decides where screens go.
+
+## How it works
+
+<Diagram
+  name="expo/expo-router/files-to-routes"
+  alt="On the left, an orange dashed box labelled Files in app/ lists: _layout.tsx, (tabs)/_layout.tsx, (tabs)/index.tsx, (tabs)/settings.tsx, post/[id].tsx, +not-found.tsx. An arrow points right to a tree labelled What Expo Router builds when the app starts. At the top, an orange box: Stack, from _layout.tsx. Below it, two orange boxes: Tabs, from (tabs)/_layout.tsx, and post/[id], URL: /post/42. Below Tabs, two orange boxes: index, URL: /, and settings, URL: /settings. Next to them a grey dashed box: +not-found, any other URL. A blue note: (tabs) is a group: it adds a layout, not a part of the URL. Caption: Metro puts every file in app/ into the bundle as a list of routes. When the app starts, each _layout becomes a navigator, and each file's path becomes its URL."
+/>
+
+### Files become routes
+
+Metro, the bundler, has a feature for collecting every file in a folder as a list. Expo Router uses it on the `app` folder, so the list of routes is fixed when the bundle is built. When the app starts, Expo Router reads the list and builds a tree from it.
+
+The file name decides what kind of route it is:
+
+| File | What it is | URL |
+| --- | --- | --- |
+| `about.tsx` | A screen | `/about` |
+| `index.tsx` | The screen for the folder itself | `/` |
+| `post/[id].tsx` | A screen with a parameter | `/post/42`, with `id` set to `"42"` |
+| `docs/[...path].tsx` | A screen that matches the rest of the URL | `/docs/a/b/c` |
+| `(tabs)/settings.tsx` | A screen inside a group | `/settings` (groups add nothing to the URL) |
+| `_layout.tsx` | The navigator for the folder it's in | none |
+| `+not-found.tsx` | The screen for URLs with no match | any other URL |
+
+Each screen file exports a React component as its default export. Its parameters come from a hook:
+
+```tsx title="app/post/[id].tsx"
+import { useLocalSearchParams } from "expo-router";
+import { Text } from "react-native";
+
+export default function Post() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  return <Text>Post {id}</Text>;
+}
+```
+
+Files starting with `+` have special jobs. Besides `+not-found`, `+native-intent` lets you rewrite links that arrive from outside the app before Expo Router matches them, which helps when a third party sends URLs that don't match your files.
+
+### Layouts become navigators
+
+A `_layout` file renders the navigator for its folder. Every screen file in the folder, and every subfolder, becomes a screen of that navigator. The root `_layout` wraps the whole app, so it's also where providers for things like themes and data go.
+
+```tsx title="app/_layout.tsx"
+import { Stack } from "expo-router";
+
+export default function RootLayout() {
+  return (
+    <Stack>
+      <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+      <Stack.Screen name="post/[id]" options={{ title: "Post" }} />
+    </Stack>
+  );
+}
+```
+
+`Stack.Screen` entries are optional. Screens you don't list are still in the navigator; you list one to set its options or its place in the order.
+
+The navigator you choose is a choice about who draws the screen. `Stack` from `expo-router` is a native stack: iOS and Android draw the header and run the push animation. Tabs come in two kinds: native tabs from `expo-router/native-tabs`, drawn by the platform, and JavaScript tabs from `expo-router/js-tabs`, drawn by React Native components you can style freely. `Slot` renders the current screen with no navigator around it. [Native Navigation](/docs/native-ui/native-navigation) covers what changes between the native and JavaScript kinds.
+
+Groups, the folders in parentheses, exist for layouts. `(tabs)` gives its screens a tab bar without adding `/tabs` to their URLs, and two groups can share one URL shape while getting different navigators.
+
+### React Navigation, now inside Expo Router
+
+Expo Router began as a layer over React Navigation: it turned your files into React Navigation's navigators and linking config. In SDK 56, Expo forked the parts it builds on into the `expo-router` package, so it no longer depends on the `@react-navigation/*` packages. Most code that imports from those packages directly stops working alongside it. Expo's own entry points (`expo-router`, `expo-router/js-stack`, `expo-router/js-tabs`) replace them, and a codemod rewrites the imports. The concepts (stacks, screen options, focus events) carry over unchanged.
+
+## Opening a screen from a link
+
+<Diagram
+  name="expo/expo-router/opening-from-a-link"
+  alt="Two panels side by side. Left, labelled Without an anchor: a blue box, myapp://post/42, points down into a grey dashed box labelled Root stack, which holds an orange box, post/[id], on top, and below it a grey dashed box, nothing. Red note: No back button: the screen is alone. Right, labelled With anchor: '(tabs)': the same link points into a Root stack holding post/[id], on top, and below it an orange box, (tabs), the anchor, with a blue arrow labelled Back from the top screen to the anchor. Blue note: Back goes to the tabs. Caption: A link can open any screen directly, without the screens you'd normally tap through. The layout's anchor decides what sits beneath it."
+/>
+
+Every route has a URL, so every screen can be opened from outside the app. For a native app, the URL starts with the `scheme` from your app config (`myapp://post/42`); the part after it is matched against your files. The same happens for notifications that carry a URL, for universal links and for `router.push("/post/42")` inside the app.
+
+A link doesn't replay the taps a person would make. It builds the navigation state for that one screen. By default, a stack opened that way holds only the matched screen, so there's no back button and nothing to go back to.
+
+A layout's anchor fixes that. It names the screen that should sit beneath any screen opened directly in that navigator:
+
+```tsx title="app/_layout.tsx"
+export const unstable_settings = {
+  anchor: "(tabs)",
+};
+```
+
+With the anchor set, opening `myapp://post/42` builds a stack of two screens, the tabs and the post, so back goes to the tabs. The setting used to be called `initialRouteName`, which still works but is deprecated.
+
+## Protecting screens
+
+Because any screen can be opened from a link, hiding a button doesn't keep a person out of a screen. Expo Router's protected routes do it in the navigator:
+
+```tsx title="app/_layout.tsx"
+import { Stack } from "expo-router";
+import { useSession } from "../lib/session";
+
+export default function RootLayout() {
+  const { signedIn } = useSession();
+  return (
+    <Stack>
+      <Stack.Protected guard={signedIn}>
+        <Stack.Screen name="(app)" />
+      </Stack.Protected>
+      <Stack.Protected guard={!signedIn}>
+        <Stack.Screen name="sign-in" />
+      </Stack.Protected>
+    </Stack>
+  );
+}
+```
+
+While a guard is `false`, its screens can't be opened. Navigating to one, by link or in code, goes to the anchor or the first screen the navigator can show. When a guard changes from `true` to `false` while the person is on one of its screens, they're moved away, and those screens are removed from the history so back can't return to them.
+
+This runs in the app, so it decides only what the app shows. Data behind those screens still needs checks on your server.
+
+## Typed routes
+
+With typed routes turned on (`experiments.typedRoutes` in the app config, already on in the default template), Expo CLI writes TypeScript types for every route in `app`. `router.push`, `<Link href>` and `useLocalSearchParams` then reject a URL that doesn't match a file, and know each route's parameters.
+
+The types are generated when the development server starts and updated as files change, so they describe the files as they were the last time `npx expo start` ran. They're not committed, which matters on CI, where nothing has started the server.
+
+## Common pitfalls
+
+### A helper file shows up as a screen
+
+A component, hook or constants file you put in `app` appears in navigation, in the tab bar or in a "screen doesn't export a component" warning. Every file in `app` is a route. **Keep only screens and layouts in `app`, and move everything else to folders outside it, such as `components/` or `lib/`.**
+
+### A screen opened from a link has no back button
+
+A notification or link opens a detail screen, and there's no way back to the rest of the app. The stack was built with only the linked screen in it. **Set `unstable_settings.anchor` in that stack's layout to the screen that should sit beneath it.**
+
+### A signed-out user reaches a private screen
+
+Someone opens a link to a screen meant for signed-in users, and it renders. Hiding the buttons that lead there doesn't stop a URL. **Wrap those screens in `Stack.Protected` with a guard, and check access on your server for the data they load.**
+
+### Imports from @react-navigation break after an upgrade
+
+After upgrading to Expo SDK 56 or later, code that imports from `@react-navigation/native` or another `@react-navigation/*` package fails or does nothing, though it worked before. Expo Router now ships its own fork and no longer uses those packages. **Run Expo's `sdk-56-expo-router-react-navigation-replace` codemod, then fix what it couldn't, using the SDK 55 to 56 migration guide.**
+
+### Typed routes fail on CI but not on your machine
+
+`tsc` on CI reports errors for routes that exist, or misses ones you added. The route types are generated by the development server, which never ran there. **Generate them as a CI step before type checking; the Expo docs use `npx expo customize tsconfig.json` for this.**
+
+### A link opens the not-found screen
+
+A link you expected to work shows `+not-found`. The URL is matched against file paths, so a group name in the URL (`/(tabs)/settings`) or a path that doesn't match a file never matches. **Build URLs from file paths with the group folders left out, and turn on typed routes so `href` values are checked.**
+
+## Related
+
+<Cards>
+  <Card title="Native Navigation" href="/docs/native-ui/native-navigation" description="Native stacks and tabs, and who draws them." />
+  <Card title="Metro and the Bundle" href="/docs/foundations/metro-and-the-bundle" description="How Metro collects your files into the bundle." />
+  <Card title="Expo Is the Default" href="/docs/expo" description="What Expo adds around React Native." />
+  <Card title="Expo Update" href="/docs/expo/expo-update" description="Shipping new JavaScript, and new routes, without a store release." />
+</Cards>
+
+## Sources
+
+- [Introduction to Expo Router](https://docs.expo.dev/router/introduction/), Expo docs (every screen deep linkable, recommended for new apps)
+- [Core concepts](https://docs.expo.dev/router/basics/core-concepts/) and [Router notation](https://docs.expo.dev/router/basics/notation/), Expo docs (files as routes, non-route files belong outside the app folder, `+` files)
+- [Layouts](https://docs.expo.dev/router/basics/layout/), [Stack](https://docs.expo.dev/router/advanced/stack/), [JavaScript tabs](https://docs.expo.dev/router/advanced/tabs/) and [Native tabs](https://docs.expo.dev/router/advanced/native-tabs/), Expo docs
+- [Router settings](https://docs.expo.dev/router/advanced/router-settings/), Expo docs (`anchor`, `initialRouteName` deprecated)
+- [Protected routes](https://docs.expo.dev/router/advanced/protected/), Expo docs (redirect to the anchor, history cleared when a guard turns false, client-side only)
+- [Typed routes](https://docs.expo.dev/router/reference/typed-routes/), Expo docs (generated when the development server starts, CI setup)
+- [Expo SDK 56](https://expo.dev/changelog/sdk-56) and [Expo SDK 58](https://expo.dev/changelog/sdk-58), Expo changelog (React Navigation forked into Expo Router, codemod; native tabs stable)
+- [_ctx.ios.js](https://github.com/expo/expo/blob/main/packages/expo-router/_ctx.ios.js), [getRoutesCore.ts](https://github.com/expo/expo/blob/main/packages/expo-router/src/getRoutesCore.ts) and [layoutAnchor.ts](https://github.com/expo/expo/blob/main/packages/expo-router/src/layoutAnchor.ts), Expo source (routes collected with Metro's `require.context`, tree built at start, anchor resolution)
