@@ -2,3 +2,196 @@
 title: "Config Plugins"
 description: "How to change native configuration without touching native files."
 ---
+
+A config plugin is a JavaScript function, listed in your app config's `plugins` array, that describes changes to your native projects. It takes the app config, returns it changed, and can attach edits to native files such as `Info.plist`, `AndroidManifest.xml` or `build.gradle`. Those edits are called mods, short for modifiers, and `npx expo prebuild` applies them when it generates `ios/` and `android/`.
+
+Under [Continuous Native Generation](/docs/expo/continuous-native-generation), the native folders are build output, so a plugin is where a native change lives. Libraries ship their own plugins for their setup steps, and you can write small ones for your project.
+
+<Rule>A config plugin runs every time your app config is read, but its edits to native files run only during prebuild, so a plugin change reaches your app only after the native projects are generated again.</Rule>
+
+<HelpsToKnow>
+
+- [Continuous Native Generation](/docs/expo/continuous-native-generation): why `ios/` and `android/` are generated, and what `--clean` does.
+- [Native Code in Your App](/docs/foundations/native-code): what's inside the native projects.
+- [Expo Go and Development Builds](/docs/expo/expo-go-and-development-builds): when a native change needs a new build.
+
+</HelpsToKnow>
+
+## Why it exists
+
+The app config covers the native settings most apps change: name, icon, splash screen, permissions, URL scheme, bundle identifier. Everything else used to be a manual step. A library's install guide would say to add a key to `Info.plist`, a `<meta-data>` tag to the manifest and a line to `MainApplication`, and you'd make those edits by hand on both platforms.
+
+Under CNG those edits can't be made by hand, because the next clean prebuild deletes them. They need to be written down somewhere outside the native folders, in a form that can be applied to a fresh template every time. A fixed list of settings isn't enough, because the edits depend on options (an API key, which permissions you want) and on what's already in the file. So the form is code: a function that receives the config and the parsed native file and returns them changed.
+
+That also lets a library own its setup. Its plugin ships in the same package as its native code, at the matching version, so installing the library and listing its plugin replaces the manual steps.
+
+## When you don't need this
+
+- **An app config field already does it.** Fields like `ios.infoPlist`, `ios.entitlements` and `android.permissions` write straight into the native files. Use a plugin only for what the fields can't express.
+- **The library doesn't need native setup beyond linking.** Autolinking adds a library's native code on its own. Many libraries also add permissions through their own `AndroidManifest.xml`, which Android merges at build time. If a library's docs don't mention a plugin, you don't add one.
+- **You're writing native code, not configuring it.** Swift, Kotlin or Objective-C you wrote belongs in a local module made with the [Expo Modules API](/docs/expo/expo-modules-api). A plugin only edits the files around it.
+
+## How it works
+
+<Diagram
+  name="expo/config-plugins/two-phases"
+  alt="Two dashed bands. The top band, labelled every time the app config is read: expo start, expo export, prebuild, holds a row of orange boxes joined by arrows: App config, then Your plugins, in list order, then Expo's own plugins, for fields like icon and name, ending in a blue box: Config, plus edits saved as mods. An arrow leads from it down into the second band, labelled only during npx expo prebuild, to a grey dashed box: each native file is read once, its mods run, then it's written once. Below it, three green boxes: Info.plist, AndroidManifest.xml, and build.gradle, AppDelegate, other files. Caption: other commands use the config and drop the mods, so a plugin's changes to native files reach the app only when prebuild runs."
+/>
+
+### Plugins, and the mods they add
+
+A plugin is an ordinary function with the signature `(config, props) => config`. By convention its name starts with `with`. It can do two kinds of work:
+
+- **Change the config itself**, for example set `config.ios.infoPlist.SomeKey`. That runs right away, as part of reading the config.
+- **Add a mod** through a mod plugin from `expo/config-plugins`, such as `withInfoPlist` or `withAndroidManifest`. The mod is a function that edits one native file. It's stored on the config and runs later, during prebuild.
+
+```ts title="plugins/withApiKey.ts"
+import { AndroidConfig, type ConfigPlugin, withAndroidManifest, withInfoPlist } from "expo/config-plugins";
+
+const withApiKey: ConfigPlugin<{ apiKey: string }> = (config, { apiKey }) => {
+  // iOS: a key in Info.plist, edited as a plain object
+  config = withInfoPlist(config, (config) => {
+    config.modResults.MyServiceApiKey = apiKey;
+    return config;
+  });
+
+  // Android: a <meta-data> tag in AndroidManifest.xml, edited as parsed XML
+  return withAndroidManifest(config, (config) => {
+    const app = AndroidConfig.Manifest.getMainApplicationOrThrow(config.modResults);
+    AndroidConfig.Manifest.addMetaDataItemToMainApplication(app, "MyServiceApiKey", apiKey);
+    return config;
+  });
+};
+
+export default withApiKey;
+```
+
+Inside a mod, `config.modResults` is the file's contents, already parsed: a plain object for a plist, a JSON form of the XML for the manifest, a string for source files. `config.modRequest` says where the project is. The mod changes `modResults` and returns the config.
+
+### Two phases
+
+Plugins run every time the app config is read. That's not only during prebuild: `npx expo start`, `npx expo export` and `npx expo config` all read the config, so they all run your plugins. Each run produces the final config and a set of mods attached to it.
+
+Only prebuild runs the mods. Every other command uses the config and drops them. This split is why a plugin's native edits never reach a build that skips prebuild, and why a broken plugin can stop `npx expo start` even though you weren't building anything.
+
+When prebuild runs the mods, it handles each native file once. It reads and parses the file, passes it through every mod that edits it, then writes the result. Twenty plugins that each add a key to `Info.plist` still read and write it one time.
+
+### Listing a plugin
+
+```json title="app.json"
+{
+  "expo": {
+    "plugins": [
+      "expo-camera",
+      ["expo-location", { "locationWhenInUsePermission": "Show nearby places" }],
+      ["./plugins/withApiKey", { "apiKey": "abc123" }]
+    ]
+  }
+}
+```
+
+An entry is a package name, a path to a local file, or a two-item array of either one and its options. In `app.json` the options must be plain JSON values. A dynamic `app.config.js` can also pass a plugin function directly.
+
+A package name resolves to the package's `app.plugin.js` if it has one, and to its main entry otherwise. Libraries use `app.plugin.js` because the plugin runs in Node, not in your app, so it's built differently from the library's app code.
+
+Some Expo packages, such as `expo-camera` and `expo-location`, have their plugin applied even when you don't list it, with default options, as long as the package is installed. You list them only to pass options. Plugins wrapped with `createRunOncePlugin` record that they ran, so listing one of these doesn't apply it twice.
+
+## The order plugins run in
+
+<Diagram
+  name="expo/config-plugins/one-file-in-order"
+  alt="On the left, a grey box labelled app.json shows plugins: plugin-a, plugin-b. On the right, a vertical chain joined by arrows: a grey dashed box, read Info.plist once; an orange box, Expo's own edits, from your app config fields; an orange box, plugin-b's edit (listed last); an orange box, plugin-a's edit (listed first), with a blue arrow and note: runs last, so its value is the one kept; then a green box, write Info.plist once. Caption: mods on the same file run in reverse order of the plugins list, after Expo's own. If two plugins set the same key, the one listed first wins."
+/>
+
+Plugin functions run in the order you list them. The mods they add don't, and the difference matters when two plugins edit the same file.
+
+Each new mod for a file wraps the ones added before it, so the most recent runs first and the oldest runs last. Your plugins are applied before Expo's own, which turn fields like `name`, `icon` and `ios.infoPlist` into native edits. That gives this order for each file:
+
+1. Expo's own edits, from your app config fields.
+2. Your plugins' edits, from the **last** entry in `plugins` to the **first**.
+
+So your plugins can change anything Expo's fields set, and if two of your plugins write the same key, the one listed first runs last and its value is kept.
+
+Across different files, there's one more rule. Dangerous mods, the ones that read and write files directly (see below), run before all other mods on that platform. On iOS the Xcode project mod runs next, because many plugins read from it.
+
+`EXPO_DEBUG=1 npx expo prebuild` prints each mod as it runs, with the plugins that added it, so you can see the actual order in your project.
+
+## Safe edits and dangerous ones
+
+How safe a mod is depends on how it sees the file:
+
+| Kind | Mod plugins | What the mod gets | Safe to run twice |
+| --- | --- | --- | --- |
+| Parsed config files | `withInfoPlist`, `withEntitlementsPlist`, `withAndroidManifest`, `withStringsXml`, `withGradleProperties`, `withPodfileProperties` | The parsed file, as an object | Yes |
+| Xcode project | `withXcodeProject` | A parsed project object | Not always |
+| Source and build files | `withAppDelegate`, `withMainApplication`, `withMainActivity`, `withAppBuildGradle`, `withPodfile` | The file as a string | Only if written carefully |
+| Anything else | `withDangerousMod` | A path, to read and write yourself | Rarely |
+
+Parsed edits set a value by name, so running them on their own output changes nothing, and they keep working when the template moves things around. String edits have to find an anchor in the text, like `use_expo_modules!` or `super.onCreate(`, and insert lines next to it. A template change that moves or renames the anchor breaks them, and running them twice can add the same lines twice.
+
+Well-written string edits avoid the second problem by wrapping what they insert in `@generated begin` and `@generated end` comments, then replacing that block on the next run instead of adding another. The first problem stays: a new template can still move the anchor.
+
+The safest way to change a build setting is often not to edit the build file at all. The template's `build.gradle` reads values from `gradle.properties`, and its `Podfile` reads `Podfile.properties.json`, both of which are parsed key-value files. The `expo-build-properties` plugin works this way, which is why it's the recommended way to set SDK versions and similar options.
+
+### Keeping hand edits as patches
+
+The `patch-project` plugin is an alternative when you already have hand edits in the native folders and don't want to turn them into plugins yet. Its CLI saves your changes as patch files in `cng-patches/`, and its plugin applies them on every prebuild. Patches tend to fail after an Expo SDK upgrade, when the files they patch have changed, so the Expo docs recommend making them again after each upgrade.
+
+## Seeing what a plugin did
+
+The native folders are generated, so you check a plugin by generating them and looking:
+
+```sh title="Checking a plugin's output"
+npx expo prebuild --clean --no-install   # regenerate without installing pods
+EXPO_DEBUG=1 npx expo prebuild           # print each mod as it runs
+npx expo config --type introspect        # show parsed-file results without writing anything
+```
+
+`--type introspect` runs only the safe mods on parsed files (`Info.plist`, entitlements, the manifest, `strings.xml`, `gradle.properties` and a few others) and prints their results, without touching the native folders. String and dangerous mods are left out, because they can't run without real files.
+
+## Common pitfalls
+
+### A plugin change doesn't show up in the app
+
+You added a plugin, changed its options or edited its code, rebuilt, and the native files are unchanged. The plugin ran when the config was read, but its mods run only during prebuild, and `npx expo run` only prebuilds when a folder is missing. **Run `npx expo prebuild --clean`, then build.** If `ios/` and `android/` are committed, cloud builds skip prebuild too; [Continuous Native Generation](/docs/expo/continuous-native-generation#keeping-the-folders-instead) covers that case.
+
+### Two plugins set the same value, and the wrong one wins
+
+Two plugins write the same `Info.plist` key or manifest attribute, and the build ends up with the value you didn't expect. Mods on the same file run from the last plugin in the list to the first, so the first-listed plugin has the last word. **Move the plugin whose value you want to the earlier position in `plugins`, or set the value in a small plugin of your own listed first.**
+
+### "Package does not contain a valid config plugin"
+
+Prebuild or `npx expo start` fails with `Package "some-library" does not contain a valid config plugin`. The library has no `app.plugin.js`, so Expo loaded its main entry, which isn't a plugin. Most often the library needs no plugin at all. **Remove it from `plugins`; autolinking still links its native code.** If it needs native setup and has no plugin, look for one in the `expo/config-plugins` repository or write your own.
+
+### "Plugin is an unexpected object"
+
+You passed options to a plugin and got `Plugin is an unexpected object, with keys: ...`. The options were written as their own entry in `plugins`, or next to the name without an array. **Wrap the name and its options in one array: `["plugin-name", { ... }]`.**
+
+### A plugin breaks after an Expo SDK upgrade
+
+Prebuild fails inside a plugin, or the generated file has a line missing or added twice, after upgrading. The plugin edits a source or build file as text, and the new template moved the text it looks for. **Update the library to a version built for the new SDK. For your own plugin, switch to a parsed mod or a properties file if one covers the change, or update its anchor and check the output with `npx expo prebuild --clean --no-install`.**
+
+### npx expo start fails because of a plugin
+
+The dev server won't start and the error names a plugin, even though you weren't building. Plugins run whenever the app config is read, so a plugin that throws, or one that can't be found (`Failed to resolve plugin for module ... Do you have node modules installed?`), breaks every Expo command. **Install your packages, and fix or remove the plugin named in the error.** Keep plugins fast and free of network calls for the same reason.
+
+## Related
+
+<Cards>
+  <Card title="Continuous Native Generation" href="/docs/expo/continuous-native-generation" description="Where prebuild runs, and why --clean matters." />
+  <Card title="Native Code in Your App" href="/docs/foundations/native-code" description="What's inside the native projects plugins edit." />
+  <Card title="Expo Go and Development Builds" href="/docs/expo/expo-go-and-development-builds" description="Why a plugin change needs a new build." />
+  <Card title="EAS Build and Submit" href="/docs/expo/eas-build-and-submit" description="Cloud builds, where prebuild runs your plugins." />
+</Cards>
+
+## Sources
+
+- [Introduction to config plugins](https://docs.expo.dev/config-plugins/introduction/), Expo docs (plugin, plugin function, mod plugin and mod; plugins run at config evaluation, mods only during prebuild)
+- [Create and use config plugins](https://docs.expo.dev/config-plugins/plugins/), Expo docs (`plugins` array, options, chaining)
+- [Mods](https://docs.expo.dev/config-plugins/mods/), Expo docs (mod plugins and the files they edit, `modResults` and `modRequest`, `app.plugin.js` resolution)
+- [Using a dangerous mod](https://docs.expo.dev/config-plugins/dangerous-mods/), Expo docs (not idempotent, dangerous mods run first)
+- [Developing and debugging a plugin](https://docs.expo.dev/config-plugins/development-and-debugging/), Expo docs (static options, `EXPO_DEBUG`, introspection, `gradle.properties` and `Podfile.properties.json`, `createRunOncePlugin`)
+- [Using patch-project](https://docs.expo.dev/config-plugins/patch-project/), Expo docs
+- [withMod.ts](https://github.com/expo/expo/blob/main/packages/@expo/config-plugins/src/plugins/withMod.ts), [createBaseMod.ts](https://github.com/expo/expo/blob/main/packages/@expo/config-plugins/src/plugins/createBaseMod.ts) and [mod-compiler.ts](https://github.com/expo/expo/blob/main/packages/@expo/config-plugins/src/plugins/mod-compiler.ts), Expo source (each mod wraps the ones before it, one read and write per file, dangerous mods first and the Xcode project next on iOS)
+- [getPrebuildConfig.ts](https://github.com/expo/expo/blob/main/packages/@expo/prebuild-config/src/getPrebuildConfig.ts) and [withDefaultPlugins.ts](https://github.com/expo/expo/blob/main/packages/@expo/prebuild-config/src/plugins/withDefaultPlugins.ts), Expo source (your plugins applied before Expo's own, packages whose plugins apply automatically)
+- [plugin-resolver.ts](https://github.com/expo/expo/blob/main/packages/@expo/config-plugins/src/utils/plugin-resolver.ts), [withStaticPlugin.ts](https://github.com/expo/expo/blob/main/packages/@expo/config-plugins/src/plugins/withStaticPlugin.ts) and [generateCode.ts](https://github.com/expo/expo/blob/main/packages/@expo/config-plugins/src/utils/generateCode.ts), Expo source (resolution and error messages, `@generated` blocks)
