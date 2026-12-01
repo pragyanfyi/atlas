@@ -2,3 +2,267 @@
 title: "Expo Modules API"
 description: "How to write a native module in Swift or Kotlin."
 ---
+
+The Expo Modules API is Expo's way to write native modules and native views in Swift and Kotlin. A module is a class with one `definition()` function, which lists what JavaScript can use: functions, constants, properties, events and views. Expo reads that list while the app runs and builds the module's JavaScript object from it, connected through [JSI](/docs/new-architecture/jsi).
+
+It's the other way to do what a [TurboModule](/docs/new-architecture/turbomodules) does. There's no TypeScript spec and no [Codegen](/docs/new-architecture/codegen) step, and one API covers both platforms. It works in any React Native app that has the `expo` package installed, not only in apps started with Expo.
+
+<Rule>An Expo module lists what JavaScript can call in a Swift or Kotlin definition that Expo reads while the app runs, so there's no spec to keep in sync, but nothing checks your JavaScript against the native types until a call actually runs.</Rule>
+
+<HelpsToKnow>
+
+- [TurboModules](/docs/new-architecture/turbomodules): React Native's own native modules, which this API is an alternative to.
+- [Threads](/docs/foundations/threads): the JavaScript thread, the main thread, and why a slow call on one delays everything queued behind it.
+- [Native Code in Your App](/docs/foundations/native-code): why native code only reaches users in a new build.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Writing a native module the React Native way means three pieces in three languages. You write a TypeScript spec, Codegen turns it into native interfaces, and you implement them in Objective-C++ (or Swift behind an Objective-C++ wrapper) on iOS and in Kotlin or Java on Android. Each platform has its own way to declare methods, receive arguments and resolve promises. Arguments that hold objects arrive as untyped maps, and you check each field by hand.
+
+Expo maintains more than 50 native modules of its own, and its docs say many of their bugs came from unchecked nulls and wrong types. The Expo Modules API was built to remove that work:
+
+- **Swift and Kotlin only.** The definition is written in the same small language on both platforms, so the iOS and Android files look almost the same.
+- **Arguments typed in native code.** The function's own signature says what it takes. Expo converts and checks each argument before your code runs, including objects you describe as records.
+- **One version for both architectures.** When the New Architecture arrived, libraries had to support the old renderer and the new one at the same time. An Expo module doesn't know which one it runs on, so the same code worked on both.
+- **Hooks into app startup without editing app files.** A module can react to `AppDelegate` and `Activity` lifecycle events from its own code, so it doesn't ask you to add lines to `AppDelegate` or `MainActivity`. That matters under [Continuous Native Generation](/docs/expo/continuous-native-generation), where those files are regenerated.
+
+## When you don't need this
+
+- **A library already does it.** Most apps never write native code. Check [React Native Directory](https://reactnative.directory) and the Expo SDK first.
+- **You only need to change native settings.** A permission string, an `Info.plist` key or a Gradle property belongs in a [config plugin](/docs/expo/config-plugins), not in a module.
+- **Your native code is C++.** If you're sharing a C++ core across platforms, or need direct access to JSI, the React Native team recommends a [TurboModule](/docs/new-architecture/turbomodules). The Expo Modules API is for Swift and Kotlin.
+- **You're writing a library that can't depend on `expo`.** An Expo module needs the `expo` package in the app. Most apps have it, but a library that must work without it should use a TurboModule.
+
+## How it works
+
+<Diagram
+  name="expo/expo-modules-api/definition-to-js-object"
+  alt="Three dashed bands, top to bottom. When the app is built: a green box, your module: Swift and Kotlin classes, plus expo-module.config.json, an arrow to a grey dashed box, autolinking writes a list of every module, an arrow to a green box, the list is compiled into the app. When React Native starts: green boxes joined by arrows: every module on the list is created, definition() runs once and is kept, OnCreate runs. First time JavaScript reads the module, then on every call: an orange box, MyModule.greet(&quot;Ada&quot;), an arrow to a purple box, JSI object made from the definition, arguments converted and checked, an arrow to a green box, your Swift or Kotlin code runs. Caption: no spec and no Codegen step: the definition is read while the app runs, so an argument of the wrong type fails when the call runs."
+/>
+
+### A module is a definition
+
+Each platform gets a class that extends `Module` and returns a `ModuleDefinition`. The two files mirror each other:
+
+```swift title="ios/GreeterModule.swift"
+import ExpoModulesCore
+
+public class GreeterModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("Greeter")
+
+    Constant("version") { "1.0" }
+
+    Function("greet") { (name: String) -> String in
+      return "Hello, \(name)"
+    }
+
+    AsyncFunction("loadHistory") { () -> [String] in
+      return try readHistoryFromDisk()
+    }
+  }
+}
+```
+
+```kotlin title="android/.../GreeterModule.kt"
+class GreeterModule : Module() {
+  override fun definition() = ModuleDefinition {
+    Name("Greeter")
+
+    Constant("version") { "1.0" }
+
+    Function("greet") { name: String ->
+      "Hello, $name"
+    }
+
+    AsyncFunction("loadHistory") {
+      readHistoryFromDisk()
+    }
+  }
+}
+```
+
+JavaScript asks for the module by its `Name`:
+
+```ts title="index.ts"
+import { requireNativeModule } from "expo";
+
+type GreeterModule = {
+  version: string;
+  greet(name: string): string;
+  loadHistory(): Promise<string[]>;
+};
+
+export default requireNativeModule<GreeterModule>("Greeter");
+```
+
+The definition reads like a list of declarations, but it's ordinary Swift and Kotlin: `Function`, `AsyncFunction`, `Constant` and the rest are functions that record what you described. The closure you pass is the code that runs when JavaScript calls it.
+
+### Linking and startup
+
+A module's folder has an `expo-module.config.json` that names its module classes. Expo's autolinking finds every installed package with that file, plus local modules in your app's `modules/` folder, and writes a list of their classes into the native projects. That list is compiled into the app, so a new module, or a new Swift file in an existing one, needs a new native build. On iOS, it also needs `pod install` to pick up the new files.
+
+When React Native starts, Expo goes through that list and creates **every** module on it. Each module's `definition()` runs once and the result is kept, then each module's `OnCreate` runs. This differs from [TurboModules](/docs/new-architecture/turbomodules), which aren't created until JavaScript first asks for them.
+
+The JavaScript object is lazy. The first time your code reads a module, Expo builds a JSI object from the stored definition, with one function for each `Function` and `AsyncFunction`, and caches it. A `Constant` is computed the first time it's read.
+
+### Arguments are checked when the call runs
+
+Codegen checks a TurboModule's spec against its native code when the app is built. Nothing like that happens here. Your TypeScript types are whatever you wrote, and nothing compares them with the Swift and Kotlin signatures.
+
+The check happens on each call instead. Before your closure runs, Expo converts every argument from JavaScript into the type the closure declares: a `String`, an `Int`, an optional, an array, a `URL`, a `CGPoint`, or an enum. When a value doesn't fit, your code doesn't run, and the call fails with an error like this one from Android (iOS words the first line as `Calling the 'greet' function has failed`):
+
+```txt title="A call with the wrong type"
+Call to function 'Greeter.greet' has been rejected.
+→ Caused by: The 1st argument cannot be cast to type String (received Int)
+```
+
+A wrong number of arguments fails the same way, with `Received 2 arguments, but 1 was expected`. A `Function` throws the error where you called it. An `AsyncFunction` rejects its Promise.
+
+For objects, you declare a record: a Swift struct or Kotlin class whose fields are marked `@Field`. Expo fills it from a JavaScript object, checks each field's type, and leaves fields you didn't pass at their default values. That replaces reading an untyped dictionary by hand.
+
+<UnderTheHood>
+
+Expo installs one object, `globalThis.expo`, into the JavaScript runtime through JSI. Its `modules` property finds each module by name, and `requireNativeModule` reads from it. If a module isn't there, `requireNativeModule` also looks for a TurboModule or legacy module of that name, and throws `Cannot find native module 'Greeter'` only when none exists.
+
+</UnderTheHood>
+
+## Which thread each call runs on
+
+<Diagram
+  name="expo/expo-modules-api/where-each-call-runs"
+  alt="Three dashed bands. JavaScript thread: an orange box, JavaScript calls the module, with an arrow to a green box, Function: runs right here, JavaScript waits for it. A second arrow, labelled AsyncFunction: returns a Promise, goes down into the band One background queue, shared by every Expo module's AsyncFunction. In that band, a red box, your load(): slow, 2 seconds, followed by two dashed green boxes, expo-file-system read, waiting, and expo-image-picker call, waiting, with red dashed arrows pointing back to the slow call. A blue note: one call at a time, in order. Main thread band: a green box, runOnQueue(.main), and AsyncFunctions on views. Caption: a slow AsyncFunction delays the async calls of every other Expo module. Give slow work its own queue, or finish the call later with a Promise."
+/>
+
+The two kinds of function differ in where they run, not just in what they return:
+
+| You write | JavaScript gets | Runs on |
+| --- | --- | --- |
+| `Function` | The value, right away | The JavaScript thread. JavaScript waits until it returns. |
+| `AsyncFunction` | A Promise | One background queue, `expo.modules.AsyncFunctionQueue`, shared by every Expo module |
+| `AsyncFunction` with `.runOnQueue(.main)` | A Promise | The main thread |
+| `AsyncFunction` inside a `View` | A function on the view's ref | The main thread, with the view as its first argument |
+
+A `Function` behaves like any sync JSI call. Nothing else on the JavaScript thread runs until it returns, so it must be fast: reading a value from memory, not from disk or the network.
+
+The shared queue is the part that's easy to miss. On both platforms it runs one call at a time, in the order the calls arrived, and every Expo module's async functions use it, including those of Expo SDK libraries. An `AsyncFunction` that takes two seconds keeps every other module's async calls waiting for those two seconds.
+
+The fix is to keep the queue free while slow work runs:
+
+- **Run on your own queue.** `.runOnQueue(...)` accepts your own `DispatchQueue` on iOS and a custom queue on Android.
+- **Finish later with a Promise.** If the closure's last argument is a `Promise`, the call doesn't end when the closure returns. Start the work somewhere else, return right away, and call `promise.resolve(...)` when it's done.
+- **Use a coroutine on Android.** `AsyncFunction("load") Coroutine { ... }` takes a `suspend` body. While it's suspended, for example inside `withContext(Dispatchers.IO)`, the queue is free for other calls.
+
+Code that touches views, on either platform, has to run on the main thread. An `AsyncFunction` defined on a module runs in the background by default, so UI work needs `.runOnQueue(.main)`, or a function defined on the view.
+
+## Views
+
+A module can also define native views. `View(MyView.self)` names a view class, which on Android must extend `ExpoView`. Each `Prop` sets one prop on it, with the same type checks as function arguments:
+
+```swift title="ios/GradientModule.swift"
+View(GradientView.self) {
+  Prop("colors") { (view: GradientView, colors: [UIColor]) in
+    view.setColors(colors)
+  }
+  Events("onLoad")
+}
+```
+
+```ts title="GradientView.tsx"
+import { requireNativeViewManager } from "expo-modules-core";
+
+const NativeGradient = requireNativeViewManager("Gradient");
+```
+
+Expo registers each view as a [Fabric](/docs/new-architecture/fabric) component of its own when the app starts. Its props travel as one generic set of values, and the `Prop` setters convert them on the main thread at mount. So an Expo view runs on the New Architecture directly, not through the [interop layer](/docs/new-architecture/interop-layers), and still needs no Codegen spec.
+
+## Events, shared objects and lifecycle
+
+A few more parts of the definition cover what a plain function can't:
+
+- **Events.** `Events("onChange")` declares an event, and `sendEvent("onChange", [...])` sends it to JavaScript listeners. `OnStartObserving` and `OnStopObserving` run when the first listener is added and the last is removed, so you can start a sensor only while someone listens.
+- **Shared objects.** A `Class` in the definition exposes a native object that JavaScript holds a reference to, like a database connection in `expo-sqlite`. The native object lives as long as JavaScript keeps the reference, so its state stays on one side instead of being copied back and forth.
+- **Lifecycle.** `OnCreate` and `OnDestroy` run with the module. `OnAppEntersBackground` on iOS and `OnActivityEntersBackground` on Android cover app state. For `AppDelegate` callbacks like opening a URL, a module adds an `AppDelegate` subscriber or an Android lifecycle listener, named in `expo-module.config.json`, instead of asking you to edit those files.
+
+## Expo modules or TurboModules
+
+Both call native code directly through JSI, and Expo's docs say their call overhead is similar. They differ in where the description lives, and in when things happen:
+
+| | Expo module | TurboModule |
+| --- | --- | --- |
+| Description of the API | Swift and Kotlin `definition()` | TypeScript or Flow spec |
+| Languages you write | Swift, Kotlin | Objective-C++ or Swift on iOS, Kotlin or Java on Android, C++ if you want it |
+| When a type mismatch shows up | When the call runs | When the app is built (partly, on iOS) |
+| When the module is created | When React Native starts | The first time JavaScript asks for it |
+| Default thread for async methods | One queue shared by all Expo modules | A shared queue on iOS unless the module sets its own, one shared thread on Android |
+| Needs | The `expo` package | React Native only |
+
+Neither one is the fast one. What decides a call's speed is the work inside it, and which thread it runs on. Pick Expo modules for Swift and Kotlin with less code, and TurboModules for C++, or for a library that must not depend on `expo`.
+
+## Newer options
+
+Two newer tools, both experimental since Expo SDK 56, cut the setup further. Check the current Expo docs before relying on them.
+
+- **Inline modules.** With `experiments.inlineModules` in your app config, a Swift or Kotlin file placed in your app's own folders, such as `app/` or `src/`, becomes a module without a separate package. The file name is the module name.
+- **Type generation.** The `expo-type-information` package reads a Swift module and writes its TypeScript types for you. It works only on macOS and only from Swift, so it can't check that the Kotlin side matches.
+
+## Common pitfalls
+
+### "Cannot find native module"
+
+`requireNativeModule` throws `Cannot find native module 'Greeter'`. The app running on the device was built before the module was added, or the name in JavaScript doesn't match the module's `Name`. Expo Go can't load your own modules at all. **Make a new [development build](/docs/expo/expo-go-and-development-builds) (on iOS after `pod install`), and check that the name in `requireNativeModule` matches `Name(...)` exactly.**
+
+### A call fails with "argument cannot be cast"
+
+A call is rejected with `The 1st argument cannot be cast to type ...`. Your TypeScript type says one thing and the Swift or Kotlin signature says another, and nothing compared the two before the app ran. A common case is passing `null` to an argument that isn't optional. **Make the native type optional, or fix the TypeScript type so it matches the native signature.**
+
+### Async calls from other libraries are slow
+
+`expo-file-system` reads, image picker results or your own other async calls take seconds to resolve, but only after one of your module's functions is called. That function is an `AsyncFunction` doing slow work on the queue every Expo module shares, so everything behind it waits. **Move the slow work to your own queue with `.runOnQueue(...)`, take a `Promise` argument and resolve it when the work is done, or use a `Coroutine` body on Android.**
+
+### The app freezes while a native call runs
+
+Taps and animations stop until a call returns. The method is a `Function`, so it runs on the JavaScript thread, which can't do anything else until it finishes. **Make it an `AsyncFunction` if it reads files, talks to the network or takes more than a few milliseconds.**
+
+### A crash or warning when touching UI
+
+iOS logs a Main Thread Checker warning, or Android throws `CalledFromWrongThreadException`, inside an `AsyncFunction`. Async functions run on a background queue by default, and views can only be touched on the main thread. **Add `.runOnQueue(.main)` to the function, or define it inside the `View` so it runs on the main thread with the view.**
+
+### Startup got slower after adding a module
+
+Launch time grew after you added a module, even on screens that never use it. Every Expo module is created when React Native starts, so slow work in its initializer or `OnCreate` runs on every launch. **Keep the initializer and `OnCreate` cheap, and set things up the first time a function needs them.**
+
+### A native change doesn't show up after reloading
+
+You edited Swift or Kotlin and reloaded the JavaScript, and the old behaviour is still there. A reload only fetches a new JavaScript bundle. **Rebuild the app with `npx expo run:ios` or `npx expo run:android`, or make a new development build.**
+
+<WhatThisReplaced>
+
+Expo's own modules were once written in Objective-C and Java, and their calls went over [the bridge](/docs/history/the-bridge) like other [legacy native modules](/docs/history/legacy-native-modules). The Swift and Kotlin API appeared as an experiment in late 2021, first sending its calls over the bridge too, and moved them to JSI over the following releases.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="TurboModules" href="/docs/new-architecture/turbomodules" description="React Native's own native modules, created on first use." />
+  <Card title="Codegen" href="/docs/new-architecture/codegen" description="The build-time check Expo modules don't have." />
+  <Card title="Threads" href="/docs/foundations/threads" description="Why a slow call delays everything queued behind it." />
+  <Card title="Config Plugins" href="/docs/expo/config-plugins" description="Changing native settings instead of writing native code." />
+</Cards>
+
+## Sources
+
+- [Expo Modules API: Overview](https://docs.expo.dev/modules/overview/), Expo docs (Swift and Kotlin, JSI, performance similar to TurboModules, when to pick TurboModules)
+- [Design considerations](https://docs.expo.dev/modules/design/), Expo docs (bugs from nulls and wrong types, records, shared objects, lifecycle hooks, one module for both architectures)
+- [Module API reference](https://docs.expo.dev/modules/module-api/), Expo docs (`Function` on the JavaScript thread, `AsyncFunction` and `runOnQueue`, Kotlin coroutines, views, events, argument types)
+- [Get started](https://docs.expo.dev/modules/get-started/) and [expo-module.config.json](https://docs.expo.dev/modules/module-config/), Expo docs (local modules in `modules/`, rebuild after native changes, `pod install`)
+- [Inline modules reference](https://docs.expo.dev/modules/inline-modules-reference/) and [Type generation reference](https://docs.expo.dev/modules/type-generation-reference/), Expo docs (experimental, SDK 56 and later, type generation macOS and Swift only)
+- [ModuleRegistry.swift](https://github.com/expo/expo/blob/main/packages/expo-modules-core/ios/Core/ModuleRegistry.swift), [ModuleHolder.swift](https://github.com/expo/expo/blob/main/packages/expo-modules-core/ios/Core/ModuleHolder.swift), [ModuleRegistry.kt](https://github.com/expo/expo/blob/main/packages/expo-modules-core/android/src/main/java/expo/modules/kotlin/ModuleRegistry.kt) and [ModuleHolder.kt](https://github.com/expo/expo/blob/main/packages/expo-modules-core/android/src/main/java/expo/modules/kotlin/ModuleHolder.kt), Expo source (every listed module created and its definition built at registration, JavaScript object built on first use)
+- [AsyncFunctionDefinition.swift](https://github.com/expo/expo/blob/main/packages/expo-modules-core/ios/Core/Functions/AsyncFunctionDefinition.swift) and [AppContext.kt](https://github.com/expo/expo/blob/main/packages/expo-modules-core/android/src/main/java/expo/modules/kotlin/AppContext.kt), Expo source (one serial `expo.modules.AsyncFunctionQueue` for all modules on each platform)
+- [CodedException.kt](https://github.com/expo/expo/blob/main/packages/expo-modules-core/android/src/main/java/expo/modules/kotlin/exception/CodedException.kt) and [JavaScriptUtils.swift](https://github.com/expo/expo/blob/main/packages/expo-modules-core/ios/Core/JavaScriptUtils.swift), Expo source (error messages)
+- [ExpoViewProps.cpp](https://github.com/expo/expo/blob/main/packages/expo-modules-core/common/cpp/fabric/ExpoViewProps.cpp) and [ExpoFabricView.swift](https://github.com/expo/expo/blob/main/packages/expo-modules-core/ios/Fabric/ExpoFabricView.swift), Expo source (each view a Fabric component with generic props)
+- [expo-modules-core CHANGELOG](https://github.com/expo/expo/blob/main/packages/expo-modules-core/CHANGELOG.md) (experimental Swift API in 0.3.0, September 2021; Kotlin and opt-in JSI calls on iOS in 0.5.0, November 2021)
+- [requireNativeModule.ts](https://github.com/expo/expo/blob/main/packages/expo-modules-core/src/requireNativeModule.ts), Expo source (`globalThis.expo.modules`, fallback to TurboModules, error message)
