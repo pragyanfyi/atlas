@@ -31,7 +31,7 @@ TurboModules change all three. A module is created on first use. Its methods com
 
 If you only use libraries, you don't write TurboModules. You call the JavaScript functions a library exports, and the module behind them is its business.
 
-If you write native code for your own app, the [Expo Modules API](/docs/expo/expo-modules-api) is the other way to do it. You write Swift or Kotlin without a spec file, and it handles the JSI side. This page still helps you predict how such code behaves, because the same ideas apply: when it's created, and which thread each call runs on.
+If you write native code for your own app, the [Expo Modules API](/docs/expo/expo-modules-api) is the other way to do it. You write Swift or Kotlin without a spec file, and it handles the JSI side. This page still helps you predict how such code behaves, because the same questions apply: when a module is created, and which thread each call runs on. The answers differ in places, which the [Expo Modules API](/docs/expo/expo-modules-api#expo-modules-or-turbomodules) page compares.
 
 Read on when you write a TurboModule, debug a library's native calls, or want to know why a native call froze the screen or arrived late.
 
