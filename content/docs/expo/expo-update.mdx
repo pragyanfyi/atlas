@@ -2,3 +2,203 @@
 title: "Expo Update"
 description: "What an over-the-air update can change, and what it can't."
 ---
+
+Expo Update (formerly EAS Update) is Expo's hosted service for over-the-air updates. An over-the-air update is a new JavaScript bundle and its assets, such as images and fonts, that an app you've already shipped downloads and runs instead of the ones it was built with. No new build, no store review, and the user doesn't reinstall anything.
+
+The service has two halves. The `expo-updates` library, compiled into your app, checks for updates, downloads them and decides which one to launch. The `eas update` command publishes them to Expo's servers. It works with any React Native app that includes `expo-updates`, whether or not it uses Expo's other tools.
+
+<Rule>An update replaces only the JavaScript and assets inside a build you already shipped, never its native code, so it reaches only builds with the same runtime version, and by default users see it on the launch after it downloads.</Rule>
+
+<HelpsToKnow>
+
+- [Native Code in Your App](/docs/foundations/native-code): the JavaScript bundle and the native binary, and why only one of them can change after a build.
+- [Metro and the Bundle](/docs/foundations/metro-and-the-bundle): what's in the bundle an update replaces.
+- [Expo Build and Submit](/docs/expo/expo-build-and-submit): build profiles, where each build's update channel is set.
+
+</HelpsToKnow>
+
+## Why it exists
+
+A store release is slow for a small fix. You make a new build, wait for App Review on iOS and Google's review on Android, and then wait again for users to install it, which many never do until their phone does it for them. A typo or a crash in one screen stays in front of users for days.
+
+Most fixes live in JavaScript, and the JavaScript is the one part of the app that doesn't have to be fixed at build time. React Native loads the bundle as a file when the app starts. If the app can download a newer file and load that instead, a JavaScript fix can reach installed apps in minutes.
+
+The catch is that the new JavaScript still runs on the old native code. Expo Update exists to do the download safely: to send each update only to builds that can run it, to keep startup from waiting on the network, and to recover when an update turns out to be broken.
+
+## When you don't need this
+
+- **The change touches native code.** A new library with native code, a new permission, an app icon or an Expo SDK upgrade all need a new build. An update can't carry them.
+- **Your app ships rarely and every release goes through the stores anyway.** Updates add a second release channel to test, watch and roll back. If you never need a fix faster than a store release, that's cost without benefit.
+- **You want your own update server.** `expo-updates` speaks an open protocol, so it can download from a server you run instead of Expo's. The library behaves the same, and the parts of this page about `eas update` don't apply.
+
+## How it works
+
+<Diagram
+  name="expo/expo-update/which-builds-get-it"
+  alt="Two dashed bands. The top band, On Expo's servers, holds an orange box, eas update, iOS, runtime 1.0.0, with an arrow into a grey box, Branch production: newest update is served. A second grey box, Channel production, points to that branch, has an arrow pointing to the branch. The lower band, Installed release builds, all iOS, holds three green boxes. Build C, channel preview, runtime 1.0.0, has no arrow and the note: asks a different channel, so it never sees this update. Build B, channel production, runtime 1.1.0, gets a red dashed arrow from the channel and the red note: runtime version differs, so it keeps what it has. Build A, channel production, runtime 1.0.0, gets a solid blue arrow from the channel and the note: match, gets it. Caption: A build asks for its own channel, then takes the newest update there with the same platform and runtime version. Every other build keeps running what it already has."
+/>
+
+**Publishing.** `eas update` runs `npx expo export`, which bundles your JavaScript with Metro for each platform, the same way a release build does, and collects the assets the bundle uses. It uploads them to Expo as one update per platform, on a **branch**: a named list of updates, where the newest one is the one served. A branch works like a Git branch, with updates in place of commits.
+
+**What each build carries.** Three values are fixed into every build that includes `expo-updates`:
+
+- **Platform**: iOS or Android.
+- **Runtime version**: a label for the build's native code. Two builds with the same runtime version must be able to run the same JavaScript.
+- **Channel**: a name for a group of builds, such as `production` or `preview`. With Expo Build, each build profile in `eas.json` sets one.
+
+**Matching.** When the app checks for an update, it asks for its channel, platform and runtime version. Each channel points to a branch, by default the branch with the same name. Expo looks at that branch and sends the newest update whose platform and runtime version both match exactly. Anything else is never sent, so a build keeps running what it already has.
+
+The link between channel and branch lives on Expo's servers, not in the build. `eas channel:edit production --branch version-2.0` points every production build at a different branch without touching any of them.
+
+```sh title="Publishing to the production channel"
+eas update --channel production --environment production --message "Fix checkout total"
+```
+
+## Runtime versions
+
+The runtime version is the one thing that keeps an update off a build that can't run it. If it's wrong, an update that needs a library the build doesn't have gets sent anyway, and the app fails when it looks that library up. [Native Code in Your App](/docs/foundations/native-code) explains what counts as native code.
+
+You set it in your app config, either as a string you change by hand or as a policy that works it out:
+
+| Setting | Runtime version | Changes when |
+| --- | --- | --- |
+| `"1.0.0"` (any string) | That string | You change it |
+| `{ "policy": "appVersion" }` | The app's `version` | You raise `version` |
+| `{ "policy": "nativeVersion" }` | `version` plus `versionCode` or `buildNumber` | Either number changes |
+| `{ "policy": "fingerprint" }` | A hash of everything that can affect native code | Native code, an SDK upgrade or a native config change |
+
+`eas update:configure` writes `appVersion` for projects that use Continuous Native Generation and `"1.0.0"` for projects that keep their own `ios/` and `android/` folders. Both rely on you: forget to raise the version when native code changes and incompatible updates go out.
+
+`fingerprint` hashes your native dependencies, config plugins, native folders and the app config fields that change native code, so a native change gives a new runtime version on its own. The cost is the other direction: changes that wouldn't break anything also give a new runtime version, so you make new builds more often and each build gets updates only from that point on. `eas fingerprint:compare` shows what changed between two fingerprints.
+
+The runtime version also protects the JavaScript itself. With Hermes, updates are compiled to bytecode, which only runs on the Hermes it was compiled for. [The JavaScript Engine](/docs/foundations/javascript-engine) covers why.
+
+## When an update runs
+
+<Diagram
+  name="expo/expo-update/when-it-runs"
+  alt="Two dashed bands. The top band, First launch after you publish, holds a wide orange box: Your app runs what it already has: the last update, or the bundle inside the build. Below it a blue note, At the same time, without waiting (fallbackToCacheTimeout is 0), and a row of boxes joined by arrows: expo-updates asks the channel and Downloads the manifest, then only new assets, both green, then a grey box, Stored on the device for next time. An arrow goes down from it into the lower band, Next time the app starts from scratch, to an orange box: Runs the new update. Next to it a dashed orange box: Or right away, if your code calls Updates.reloadAsync(). Caption: By default nothing waits for the network. A user sees an update on the launch after it finished downloading, which can be days later for an app that stays in memory."
+/>
+
+By default, `expo-updates` checks for an update each time the app starts from scratch, a cold start. It doesn't make the user wait for that. The app launches right away with the newest update already on the device, or with the bundle inside the build if it has none. Meanwhile the library downloads the update in two steps: first the **manifest**, a description of the update and the files it needs, then only the files the device doesn't already have.
+
+The new update runs on the next cold start. An app that stays in memory for days runs the old JavaScript for days. Two settings in the `updates` section of the app config change this:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `checkAutomatically` | `ON_LOAD` | When to check at startup: `ON_LOAD`, `WIFI_ONLY`, `ON_ERROR_RECOVERY` (only after a crash) or `NEVER`. |
+| `fallbackToCacheTimeout` | `0` | How many milliseconds startup waits for a new update. If it finishes in time, it runs on this launch. |
+
+Raising `fallbackToCacheTimeout` makes the splash screen wait for the network, which is slow on a bad connection even when there's no update. The usual way to apply updates sooner is to check from JavaScript instead, for example when the app comes back to the foreground:
+
+```ts title="Check and apply an update"
+import * as Updates from "expo-updates";
+
+async function applyUpdateIfAvailable() {
+  const check = await Updates.checkForUpdateAsync();
+  if (!check.isAvailable) return;
+  await Updates.fetchUpdateAsync();
+  await Updates.reloadAsync(); // restarts the JavaScript, the user loses screen state
+}
+```
+
+There's no built-in "mandatory update". If an update must run before the user continues, check at launch, show your own loading screen and reload.
+
+Updates only work this way in release builds. A development build and Expo Go load JavaScript from Metro, and calls like `checkForUpdateAsync` throw there. Both can open a published update to preview it, but to test how your app checks for and applies updates, use a preview or release build.
+
+<UnderTheHood title="which update launches when several are on the device">
+
+The device keeps the build's own bundle plus the updates it has downloaded. At launch, `expo-updates` keeps only the ones with the build's runtime version and the same update URL and channel headers, then picks the one created most recently. Older updates are cleaned up later. That's why installing a new store build with the same runtime version can still launch an update published after it was built, and why a new runtime version starts from the build's own bundle.
+
+Since SDK 56, a device that already runs an update downloads a patch instead of the whole new bundle when the patch is meaningfully smaller. Since SDK 58, Expo Build uploads each build's own bundle, so even a device's first update can be a patch.
+
+</UnderTheHood>
+
+## When an update crashes
+
+`expo-updates` has a small safety net for updates that crash early. It isn't there to hide crashes, only to keep a broken update from making the app unusable, so the app can still download your fix.
+
+It only catches a fatal JavaScript error thrown before the first render or within 10 seconds of it. What happens next depends on whether the update has ever shown its first screen on this device:
+
+| When the error happens | What `expo-updates` does |
+| --- | --- |
+| Before the update's first screen appeared, on its first launch on this device | Marks the update as failed, so it never launches again on this device. Spends up to 5 seconds looking for a newer update and launches it if one downloads. Otherwise launches the last update that worked, or crashes if there is none. |
+| After the update has shown a screen, now or on an earlier launch | Spends up to 5 seconds looking for a newer update, then crashes. A downloaded fix runs on the next launch. |
+| More than 10 seconds after the first render | Nothing. It's an ordinary crash. |
+
+The reason for the split: before the first screen, little of the update's code has run, so going back to an older update is safe. After that, the update may have written data the older code can't read, so the library only goes forward.
+
+Expo marks this behavior as subject to change. Treat it as a last resort, and check for updates soon after launch, so a fix can arrive before something crashes.
+
+## Rolling out and rolling back
+
+An update reaches every matching build at once unless you hold it back:
+
+- **Rollout.** `eas update --rollout-percentage=10` sends the update to 10% of users, and `eas update:edit` raises the percentage. `eas update:revert-update-rollout` takes it back.
+- **Rollback.** `eas update:rollback` republishes an earlier update as the newest one, or tells builds to go back to the bundle inside the build. It's a new publish, so it reaches users the same way an update does: on a later launch.
+- **Previews.** Give a preview build the same runtime version and a different channel, publish there first, then point production at the tested update.
+
+A rollback isn't always safe. If the broken update changed stored data, such as AsyncStorage or files on the device, in a way the older code doesn't understand, rolling back breaks the app for exactly the users who ran it. Sometimes the safer fix is a new update.
+
+## What the stores allow
+
+An update is still subject to each store's rules for code an app downloads. Apple's guidelines, for example, say an app may not download code that "introduces or changes features or functionality of the app". Expo's guidance is to follow each store's rules, which usually means a change to what the app does goes through review as a new build, and fixes go out as updates. The rules change, so check the current guidelines before you rely on an update for anything larger than a fix.
+
+## Common pitfalls
+
+### An update crashes apps that were fine before
+
+The update used a library, or a newer version of one, that the installed builds don't have, and the runtime version didn't change, so they got it anyway. **Use the `fingerprint` policy, or raise the runtime version whenever native code changes, and ship native changes in a new build.**
+
+### Users still have the old version hours after you published
+
+The update was published, and the dashboard shows few installs. By default it downloads on one cold start and runs on the next, and many users leave the app in memory for days. **Check for updates when the app comes back to the foreground with `checkForUpdateAsync`, and apply them with `reloadAsync` at a moment that doesn't interrupt the user.**
+
+### A build never gets any updates
+
+Updates publish fine, but one build doesn't pick them up. It asks for a different channel or has a different runtime version than the update, or it's a development build. **Compare `Updates.channel` and `Updates.runtimeVersion` in the app with the branch and runtime version of the update**, and set `channel` in the build profile before building.
+
+### An environment variable is undefined only in the update
+
+The build works, and the same code from an update reads `undefined`. `EXPO_PUBLIC_` variables are written into the bundle when it's made, and the update was made without them. **Pass `--environment` to `eas update`, the same environment the build used.** From SDK 55 it's required.
+
+### One device won't load a new update any more
+
+Other devices run the update, but one keeps launching an older version. An earlier update crashed on that device before its first screen, so `expo-updates` marked it as failed, and `checkForUpdateAsync` reports `updatePreviouslyFailed`. **Publish a new update with the fix.** Restarting the app doesn't clear the mark.
+
+### Rolling back made things worse
+
+After `eas update:rollback`, users who ran the bad update crash in the older code. The bad update changed stored data in a way the older code can't read. **Test a rollback on a device that ran the bad update before you publish it, and fix forward when stored data changed.**
+
+<WhatThisReplaced>
+
+Before Expo Update, Expo had Classic Updates, published with `expo publish`. Expo Update replaced them from SDK 45, bringing runtime versions, channels and branches, and SDK 49 was the last version that supported Classic Updates.
+
+Outside Expo, the common choice was Microsoft's CodePush, part of Visual Studio App Center. App Center was retired on March 31, 2025, and Microsoft published a standalone CodePush server you can host yourself. [Expo Is the Default](/docs/expo) tells the rest of the story of Expo's tools.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Native Code in Your App" href="/docs/foundations/native-code" description="Why an update can replace the bundle but never the binary." />
+  <Card title="Expo Build and Submit" href="/docs/expo/expo-build-and-submit" description="Build profiles, channels and the builds updates go to." />
+  <Card title="The JavaScript Engine" href="/docs/foundations/javascript-engine" description="Why an update's bytecode has to match the Hermes in the app." />
+  <Card title="Versions in the Wild" href="/docs/shipping/versions-in-the-wild" description="Binary versions, JavaScript versions, and users on old builds." />
+</Cards>
+
+## Sources
+
+- [Expo Update](https://docs.expo.dev/eas-update/introduction/) and [EAS and Expo service names](https://docs.expo.dev/eas-to-expo/), Expo docs (what updates can and can't change; renamed from EAS Update, `eas update` unchanged)
+- [How Expo Update works](https://docs.expo.dev/eas-update/how-it-works/), Expo docs (channels, branches, matching by platform and runtime version, manifest then assets)
+- [Runtime versions and updates](https://docs.expo.dev/eas-update/runtime-versions/), Expo docs, and [`expo-updates` reference](https://docs.expo.dev/versions/latest/sdk/updates/) (policies, `checkAutomatically`, `fallbackToCacheTimeout`, Updates API, testing in release builds)
+- [`eas-cli` 27.11.0 source](https://github.com/expo/eas-cli), `update/configure.js` (default runtime version: `appVersion` with CNG, `"1.0.0"` without)
+- [`expo-updates` 58.0.23 source](https://github.com/expo/expo/tree/main/packages/expo-updates), `LauncherSelectionPolicyFilterAware` (newest matching update by commit time launches)
+- [Downloading updates](https://docs.expo.dev/eas-update/download-updates/), Expo docs (cold-start check, background and foreground checks, no built-in mandatory updates)
+- [Error recovery](https://docs.expo.dev/eas-update/error-recovery/), Expo docs (10-second window, first screen rule, 5-second timer, failed updates)
+- [Rollouts](https://docs.expo.dev/eas-update/rollouts/) and [Rollbacks](https://docs.expo.dev/eas-update/rollbacks/), Expo docs
+- [Bundle diffing](https://docs.expo.dev/eas-update/bundle-diffing/), Expo docs (patches by default from SDK 56, embedded bundle uploads from SDK 58)
+- [Using environment variables](https://docs.expo.dev/eas/environment-variables/usage/), Expo docs (`--environment` required for `eas update` from SDK 55)
+- [Migrate from Classic Updates](https://docs.expo.dev/eas-update/migrate-from-classic-updates/), Expo docs (SDK 49 last to support Classic Updates)
+- [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/), Apple, section 2.5.2
+- [App Center retirement](https://learn.microsoft.com/en-us/appcenter/retirement), Microsoft (retired March 31, 2025; standalone CodePush server) and [What to do without CodePush](https://expo.dev/blog/what-to-do-without-codepush), Expo blog
