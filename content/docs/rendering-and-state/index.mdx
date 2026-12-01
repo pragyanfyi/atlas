@@ -1,4 +1,125 @@
 ---
-title: "Rendering & State"
-description: "How React's rendering model meets a mobile device."
+title: "Two Kinds of Updates"
+description: "Which changes on screen go through React, which should skip it, and why that matters on a phone."
 ---
+
+Rendering is React calling your components to work out what the screen should show. State is the data that decides it. When state changes, React calls the components that depend on it again, and React Native turns the result into changes to real native views.
+
+Most of what changes on screen works this way: a request finishes, a toggle flips, a new screen opens. But some things change on every frame, like a view following a finger, a spring settling, or content sliding up with the keyboard. On a phone, those two kinds of change need different paths, and this section is about both.
+
+<Rule>An update that goes through React costs JavaScript thread time for every component that renders again, so it suits changes that happen now and then, and anything that changes every frame, like an animation, a gesture or the keyboard, should skip React and run on the UI thread.</Rule>
+
+<HelpsToKnow>
+
+- [Threads](/docs/foundations/threads): the JavaScript thread and the main thread, and why work on one delays everything behind it.
+- [Fabric](/docs/new-architecture/fabric): render, commit and mount, the three phases every React update goes through.
+- [Development and Release Builds](/docs/foundations/development-and-release-builds): why a development build is much slower than what users run.
+
+</HelpsToKnow>
+
+## Why a phone makes it matter
+
+React's rendering model is the same on the web and on a phone. What's different is the room it has to work in.
+
+- **A frame is short.** A phone draws at least 60 frames a second, so each frame gets about 16.7 ms. Many phones now draw at 120 Hz, which leaves about 8.3 ms.
+- **One thread does it all.** Rendering, commits, your event handlers and most library code share the JavaScript thread, and it runs one thing at a time. A long render delays the next tap as much as the next frame.
+- **The phones are slower than yours.** A render that takes 5 ms on a new iPhone can take several times that on a cheap Android phone, which is what many of your users hold.
+
+None of this makes React slow. It means the cost of an update is something you can see, as a dropped frame or a tap that answers late, much sooner than on a desktop browser.
+
+## Two ways the screen changes
+
+<Diagram
+  name="rendering-and-state/index/two-kinds-of-updates"
+  alt="Two swimlanes, the JavaScript thread on top and the main thread, also called the UI thread, below, split into two halves. Left half, through React: your data changed. On the JavaScript thread, an orange box setState leads to an orange box, render: components run again, then a purple box, commit: layout by Yoga. A red note says this costs JavaScript time for every component that renders again. An arrow goes down to a green box on the main thread: mount, apply the changes to native views. Right half, skipping React: something moves. On the JavaScript thread, a dashed orange box: start it once, withSpring, or attach a gesture, with a note: then JavaScript can be busy. An arrow goes down to a large green box on the UI thread: runs every frame, reads the finger or the clock, moves the view. Caption: most updates go through React: your components run again on the JavaScript thread, and the result mounts on the main thread. Motion that changes every frame starts once from JavaScript, then runs on the UI thread without a render."
+/>
+
+**Through React.** You call `setState`, React renders the components that depend on it, [Fabric](/docs/new-architecture/fabric) commits the new tree and lays it out, and the main thread mounts the changes. Render and commit run on the JavaScript thread, so the cost grows with how many components render again and how much each one does. That's fine for a change that happens once in a while, as long as it stays small.
+
+**Skipping React.** For something that moves every frame, you describe the motion once from JavaScript, then hand it over. Reanimated runs small JavaScript functions, called worklets, on the UI thread, and React Native's own `Animated` does the same for simple animations with `useNativeDriver: true`. Gesture Handler recognizes touches natively. Each frame, the UI thread reads the clock or the finger and moves the view directly, with no render and no trip through the JavaScript thread.
+
+The second path isn't a trick for performance. It's the only path that can keep up: an update that goes through React has to wait for the JavaScript thread, and on a phone the JavaScript thread is often busy.
+
+## What one slow render does
+
+<Diagram
+  name="rendering-and-state/index/one-slow-render"
+  alt="A timeline of eight frames, marked by dashed lines, with three lanes. On the JavaScript thread, a small orange box, tap, is followed by a long red box spanning frames 2 to 4: render, the whole screen runs again, 50 ms. In the lane for an animation driven from JavaScript, frame 1 has an orange move box, frames 2, 3 and 4 have empty dashed red boxes, marked 3 frames dropped: it freezes, then jumps, and frames 5 to 8 have orange move boxes again. In the lane for an animation on the UI thread, all eight frames have green move boxes. Caption: while a render holds the JavaScript thread, anything that needs it each frame waits. The animation on the UI thread never asks, so it keeps every frame. At 60 Hz a frame is 16.7 ms, and at 120 Hz only 8.3 ms."
+/>
+
+A tap starts a render that takes 50 ms, about three frames at 60 Hz. For those three frames, the JavaScript thread can't do anything else.
+
+- **An animation driven from JavaScript** needs the JavaScript thread every frame to work out the next position. It misses three frames, so the view stops, then jumps to where it should be.
+- **An animation on the UI thread** never needed the JavaScript thread after it started. It keeps every frame while the render runs.
+- **The next tap waits too.** If the user taps again during the render, the handler runs after it finishes. To the user, the app feels late, not broken.
+
+So there are two ways to keep a screen smooth, and the pages in this section cover both: make each React update cost less, and keep per-frame work away from React.
+
+## What decides what a React update costs
+
+An update's cost comes down to how many components render again and how much each of them does. Each of these has its own page:
+
+- **What starts a render, and how far it spreads.** A component renders again when its state changes, when its parent renders, or when a context it reads changes. [What a Render Costs](/docs/rendering-and-state/render-cost) covers each one.
+- **Where the state is kept.** State kept high in the tree makes everything below it render when it changes. [Where State Lives](/docs/rendering-and-state/where-state-lives) covers keeping it close to what reads it.
+- **Context.** Every component that reads a context renders again when any part of its value changes. [Context](/docs/rendering-and-state/context) covers when that hurts.
+- **Memoization.** The React Compiler skips work that hasn't changed, without hand-written `memo` and `useMemo`. [React Compiler](/docs/rendering-and-state/react-compiler) covers what it can skip and what it can't.
+- **Lists.** A list repeats its row component many times, so any cost in a row is multiplied. [Lists](/docs/rendering-and-state/lists) covers rendering only what's on screen.
+
+[Concurrent Features](/docs/new-architecture/concurrent-features) covers a different tool: marking an update as one that can wait, so React can pause it for something urgent. That keeps the app responsive, but the work still runs on the JavaScript thread.
+
+## Where each part is covered
+
+| Page | What it covers |
+| --- | --- |
+| [What a Render Costs](/docs/rendering-and-state/render-cost) | What starts a render, how far it spreads, and how to see it. |
+| [Where State Lives](/docs/rendering-and-state/where-state-lives) | Owning state versus reading it, and why the difference decides what renders. |
+| [Context](/docs/rendering-and-state/context) | Why one changed field renders every component that reads the context. |
+| [React Compiler](/docs/rendering-and-state/react-compiler) | Automatic memoization: what it fixes, and what it can't. |
+| [Lists](/docs/rendering-and-state/lists) | Rendering only the rows on screen, and reusing their views. |
+| [Animations](/docs/rendering-and-state/animations) | Running animations on the UI thread. |
+| [Gestures](/docs/rendering-and-state/gestures) | Recognizing touches natively, and moving views with them. |
+| [Keyboard](/docs/rendering-and-state/keyboard) | Following the keyboard frame by frame without a render. |
+
+## Common pitfalls
+
+### The app feels slow in development
+
+Screens hitch and lists stutter while you work on them, and you start optimizing. A development build runs extra checks on every render and doesn't use Hermes's precompiled bytecode, so it runs much slower than a release build. **Measure in a [release build](/docs/foundations/development-and-release-builds)** before you change anything, and on a slow Android phone if you can.
+
+### An animation stutters while the screen loads
+
+A spinner or a transition runs smoothly on its own, but freezes for a moment when data arrives and the screen renders. The animation is driven from JavaScript, so it waits for the render to finish. **Run it on the UI thread, with Reanimated or `useNativeDriver: true`**, and it keeps going whatever the JavaScript thread is doing. [Animations](/docs/rendering-and-state/animations) covers how.
+
+### Moving a view with `setState` on every frame
+
+A view follows the finger or the scroll position by setting state in `onScroll` or a touch handler. It works in a small screen, then lags behind the finger as the screen grows, because each frame is a full React update. Some of those updates are also never drawn: Fabric only mounts the newest tree. **Drive per-frame motion from a shared value or an animated value instead of state**, and let [Gestures](/docs/rendering-and-state/gestures) or [Animations](/docs/rendering-and-state/animations) move the view.
+
+### One tap renders the whole screen
+
+Tapping a small control, like a checkbox, makes the whole screen render again. Its state is kept in a component near the top, so everything below it renders. **Move the state down to the component that uses it**, or record the tap in the React Native DevTools Profiler to see which components rendered and why. [What a Render Costs](/docs/rendering-and-state/render-cost) covers how to read it.
+
+<WhatThisReplaced>
+
+React's rendering model hasn't changed, but the path to the screen has. In the original architecture, every update crossed [the bridge](/docs/history/the-bridge) as a batch of messages to [the Paper renderer](/docs/history/paper-renderer), and so did every frame of an animation driven from JavaScript. `useNativeDriver` was added to `Animated` in 2017 so animations could run natively without that traffic.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Threads" href="/docs/foundations/threads" description="The JavaScript thread and the main thread, and who waits for whom." />
+  <Card title="Fabric" href="/docs/new-architecture/fabric" description="What happens in render, commit and mount, and which thread each runs on." />
+  <Card title="Concurrent Features" href="/docs/new-architecture/concurrent-features" description="Marking an update as one that can wait." />
+  <Card title="Animations" href="/docs/rendering-and-state/animations" description="Why animation work belongs on the UI thread." />
+</Cards>
+
+## Sources
+
+- [Render and Commit](https://react.dev/learn/render-and-commit), React docs
+- [Performance Overview](https://reactnative.dev/docs/performance), React Native docs (frame budget, JS and UI frame rates, development mode)
+- [Animations](https://reactnative.dev/docs/animations), React Native docs (`useNativeDriver`, UI thread, supported properties)
+- [Using Native Driver for Animated](https://reactnative.dev/blog/2017/02/14/using-native-driver-for-animated), React Native blog, February 2017
+- [Render, Commit, and Mount](https://reactnative.dev/architecture/render-pipeline), React Native docs
+- [Glossary of terms](https://docs.swmansion.com/react-native-reanimated/docs/fundamentals/glossary), Reanimated docs (worklets, UI thread, shared values)
+- [React Native Gesture Handler](https://docs.swmansion.com/react-native-gesture-handler/docs/), Software Mansion docs
+- [React Compiler v1.0](https://react.dev/blog/2025/10/07/react-compiler-1), React blog, October 2025
