@@ -2,3 +2,161 @@
 title: "What a Render Costs"
 description: "What triggers a render, how far it spreads, and why it matters more on mobile."
 ---
+
+A render is React calling your component functions to find out what the screen should show now. Each call runs the component's body and its hooks, and builds the elements it returns. React then compares the result with the last one and passes only the differences on to [Fabric](/docs/new-architecture/fabric), which updates the native views.
+
+A component renders for one of three reasons, and one update often renders many more components than the one whose data changed. In React Native all of that work runs on the JavaScript thread, the same thread that has to answer the next tap.
+
+<Rule>A component renders again when its state changes, when its parent renders, or when a context it reads changes, so one state update renders everything below the component that owns it, and each of those renders costs JavaScript thread time even when nothing on screen changes.</Rule>
+
+<HelpsToKnow>
+
+- [Two Kinds of Updates](/docs/rendering-and-state): which changes go through React, and what one slow render does to the frames around it.
+- [Fabric](/docs/new-architecture/fabric): render, commit and mount, and which thread each runs on.
+- [Host Components](/docs/foundations/host-components): the difference between your own components and the ones that become native views.
+
+</HelpsToKnow>
+
+## Why it exists
+
+React doesn't track which parts of your UI depend on which value. When state changes, it calls the component that owns the state again, and every component that one returns, then compares the new output with the old to find what changed. That keeps the model simple: your components describe the screen for the current data, and React works out the edits.
+
+The price is that React calls components whose output didn't change, only to find out that it didn't. Usually that's cheap, since a typical component runs in a small fraction of a millisecond. It adds up when one update renders hundreds of components, when a component does heavy work in its body, or when the same update happens many times a second.
+
+## When you don't need this
+
+Most renders are fast enough that nobody notices them. If a screen responds right away in a release build on a slow phone, extra renders aren't worth fixing.
+
+A component that renders "for no reason" isn't a bug. Look for renders that are slow, not renders that are unnecessary, and leave the rest alone.
+
+## How it works
+
+### What starts a render
+
+| Trigger | What renders |
+| --- | --- |
+| First mount | The whole new tree, when the app starts or a screen opens. |
+| State changes, through `useState`, `useReducer` or a store your component subscribes to | The component that owns the state, then everything below it. |
+| The parent renders | Every component the parent returns, whether or not their props changed. |
+| A context value changes | Every component that reads that context, wherever it is in the tree. |
+
+Changed props aren't a trigger of their own. A child gets new props only because its parent rendered, and it renders because its parent rendered, even if every prop is the same as last time. `memo` adds that check: a component wrapped in `memo` skips the render when each prop is equal to the last one, compared with `Object.is`.
+
+Setting state to the value it already has, again compared with `Object.is`, renders nothing. React may still call that one component before it bails out, but it skips everything below it.
+
+### How far it spreads
+
+Rendering is recursive. React calls the component whose state changed, then every component it returns, and so on down the tree. Components above it don't render, and neither do components in other branches.
+
+<Diagram
+  name="rendering-and-state/render-cost/how-far-it-spreads"
+  alt="A component tree. At the top, a dashed box, App, labelled above the change: doesn't render. Below it a solid orange box, ProfileScreen, owns user, provides UserContext, with a blue arrow from setUser: state changes here. ProfileScreen has two children. On the left, a solid box, Header, renders: its parent did, with a child Avatar, renders too. On the right, a dashed box, memo(PostList), skipped: same props, with three dashed PostRow children. Under the middle PostRow, a solid box, AuthorBadge, useContext(UserContext), labelled in blue: reads the context, renders anyway. A legend shows solid for renders and dashed for skipped. Caption: a state update renders the component that owns it and everything below it. memo skips a subtree whose props didn't change, but a component that reads a changed context renders anyway."
+/>
+
+Three things change how far an update reaches:
+
+- **`memo` with the same props** stops it. React reuses the last result for that component and everything under it.
+- **Elements passed in from above**, like `children`, are skipped too. They were created by a component that didn't render, so they're the same elements as last time and React doesn't call them again. [Where State Lives](/docs/rendering-and-state/where-state-lives) covers using this on purpose.
+- **Context** jumps past both. A component that reads a context renders when the context's value changes, even if every component between it and the provider was skipped. [Context](/docs/rendering-and-state/context) covers why that's often more components than you expect.
+
+The [React Compiler](/docs/rendering-and-state/react-compiler) adds the `memo` checks for you at build time, so in a compiled app far fewer components render just because a parent did.
+
+### What a render does, and what it doesn't
+
+Rendering your own components is JavaScript work and nothing else. They exist only in JavaScript, so calling them never touches a native view. React only passes something on to Fabric when a host component, like `View` or `Text`, ends up with different props or children than before.
+
+<Diagram
+  name="rendering-and-state/render-cost/where-the-time-goes"
+  alt="Two swimlanes for one update: tap a like button, 200 components render, one Text changes. On the JavaScript thread, a wide orange box, render: React calls all 200 components, most return the same thing as last time, labelled in red: grows with every component that renders again. An arrow leads to a small purple box, commit: 1 changed node, layout. An arrow goes down to the main thread, to a small green box, mount: 1 view, labelled: grows with the host views that actually changed. Caption: render is JavaScript work for every component that runs again, even when its output hasn't changed. Commit and mount only touch host views whose props changed, so a render that changes nothing on screen still costs its full render time."
+/>
+
+So an update's cost has two parts that grow with different things:
+
+- **Render** grows with how many components run again and how much each one does. All of it is on the JavaScript thread. Work in a component's body, like sorting a long array or formatting hundreds of dates, runs on every render, whether or not its inputs changed.
+- **Commit and mount** grow with how many host views actually change. Commit runs on the JavaScript thread, and mount runs on the main thread.
+
+A typical update in a running app is mostly render: many components run again, and few views change. Opening a new screen is the opposite: every view is new, so commit and mount do most of the work. [Fabric](/docs/new-architecture/fabric#opening-a-big-screen-hitches) covers that case.
+
+<UnderTheHood title="why an unchanged view costs nothing after render">
+
+When a host component's parent renders, React compares its old and new props against the list of props the native view supports. If none of them changed and its children didn't change, React's Fabric renderer returns the existing shadow node instead of cloning it. The new tree shares that node with the tree on screen, so Yoga has nothing new to lay out there and the mount finds nothing to apply.
+
+</UnderTheHood>
+
+### Why a phone makes it matter
+
+A phone gives each frame about 16.7 ms at 60 Hz, or 8.3 ms at 120 Hz, and the JavaScript thread also runs your event handlers and most library code. A render that takes 30 ms holds up the next tap and anything driven from JavaScript for two frames or more, and the same render can take several times longer on a cheap Android phone than on yours. [Two Kinds of Updates](/docs/rendering-and-state) covers what that looks like on screen.
+
+## Seeing what renders
+
+React Native DevTools has the React DevTools panels built in, and they show you which components render and why.
+
+- **Highlight updates.** In the Components panel, open View Settings (`⚙︎`) and turn on "Highlight updates when components render". Every component that renders gets an outline on the device as it happens. Tap something and look at how much of the screen flashes.
+- **Profiler.** Record, use the app, then stop. Each commit shows as a flame graph of the components that rendered and how long each took. Turn on "Record why each component rendered while profiling" in its settings, and each component also says why: its props, state, hooks or context changed, or its parent rendered.
+- **Performance panel.** From React Native 0.83, a performance trace shows React's render and commit phases on the same timeline as your JavaScript, network requests and your own timing marks.
+
+All three work in development builds, where React runs extra checks and the JavaScript runs much slower, so every time they show is inflated. Use them to find which components render and which ones are slow compared with the rest, then check the real cost in a [release build](/docs/foundations/development-and-release-builds). [Measuring Performance](/docs/shipping/measuring-performance) covers measuring it.
+
+## Common pitfalls
+
+### A memoized component renders on every update
+
+A component is wrapped in `memo`, but the Profiler shows it rendering every time its parent does. One of its props is a new object or function on every render, like `style={{ padding: 8 }}`, `onPress={() => like(id)}` or `data={items.filter(isVisible)}`. `Object.is` sees a different value each time, so `memo` never skips.
+
+**Pass values that stay the same between renders: keep fixed styles outside the component, wrap the rest in `useMemo` and `useCallback`, or let the [React Compiler](/docs/rendering-and-state/react-compiler) do it.** JSX passed as a prop counts too, since each render creates new elements.
+
+### A child loses its state on every render
+
+A component is defined inside another one. Each render creates a new function, so React sees a different component type in the same place. It throws the old subtree away and mounts a new one: state resets, effects run again, and every native view under it is created again on the main thread.
+
+```tsx title="post-row.tsx"
+function PostRow({ post }: { post: Post }) {
+  // A new component type on every render of PostRow
+  function Badge() {
+    return <Text>{post.author}</Text>;
+  }
+  return <Badge />;
+}
+```
+
+**Define every component at the top level of a file, and pass it what it needs as props.**
+
+### Setting state doesn't update the screen
+
+An object in state is changed in place and passed back, as in `user.name = name; setUser(user)`. It's the same object, so `Object.is` says nothing changed and React skips the render.
+
+**Pass a new object or array, like `setUser({ ...user, name })`.**
+
+### An effect that sets state renders everything twice
+
+A value worked out from props or state is kept in its own state and updated in `useEffect`. React renders and commits with the old value, runs the effect, then renders and commits again with the new one, so every component below renders twice and the screen can show the old value for a frame.
+
+**Work the value out during render instead, and wrap it in `useMemo` only if it's slow to compute.**
+
+<WhatThisReplaced>
+
+React's rules for what renders haven't changed. What happens after a render has. On the old architecture, React compared the props of each host component in JavaScript too, but then sent every changed view's props across [the bridge](/docs/history/the-bridge) as a message to [the Paper renderer](/docs/history/paper-renderer). On Fabric, the changes go into C++ shadow nodes through JSI, and the main thread applies them in one batch.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Fabric" href="/docs/new-architecture/fabric" description="Render, commit and mount, and which thread each one costs." />
+  <Card title="Context" href="/docs/rendering-and-state/context" description="Why one changed field renders every component that reads it." />
+  <Card title="React Compiler" href="/docs/rendering-and-state/react-compiler" description="Skipping renders without hand-written memo." />
+  <Card title="Measuring Performance" href="/docs/shipping/measuring-performance" description="Measuring the real cost in a release build." />
+</Cards>
+
+## Sources
+
+- [Render and Commit](https://react.dev/learn/render-and-commit), React docs
+- [useState](https://react.dev/reference/react/useState), [memo](https://react.dev/reference/react/memo) and [useContext](https://react.dev/reference/react/useContext), React docs (the `Object.is` bailout, skipping with `memo`, context reaching past `memo`)
+- [Your First Component](https://react.dev/learn/your-first-component#nesting-and-organizing-components), React docs (never define a component inside another)
+- [You Might Not Need an Effect](https://react.dev/learn/you-might-not-need-an-effect), React docs
+- [React Native DevTools](https://reactnative.dev/docs/react-native-devtools), React Native docs (highlight updates, Profiler, Performance panel since 0.83)
+- [React Performance Tracks](https://react.dev/reference/dev-tools/react-performance-tracks), React docs
+- [Performance Overview](https://reactnative.dev/docs/performance), React Native docs (frame budget, development mode)
+- [ReactFiberConfigFabric.js](https://github.com/facebook/react/blob/main/packages/react-native-renderer/src/ReactFiberConfigFabric.js), React source (`cloneInstance` keeps a node whose props didn't change)
+- [ReactNativeHostConfig.js at v18.3.1](https://github.com/facebook/react/blob/v18.3.1/packages/react-native-renderer/src/ReactNativeHostConfig.js), React source (Paper sending changed props with `UIManager.updateView`)
+- [ProfilerSettings.js](https://github.com/facebook/react/blob/main/packages/react-devtools-shared/src/devtools/views/Settings/ProfilerSettings.js) and [WhatChanged.js](https://github.com/facebook/react/blob/main/packages/react-devtools-shared/src/devtools/views/Profiler/WhatChanged.js), React DevTools source (why each component rendered)
