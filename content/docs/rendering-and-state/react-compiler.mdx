@@ -2,3 +2,223 @@
 title: "React Compiler"
 description: "What it fixes, and what it can't."
 ---
+
+React Compiler is a Babel plugin that adds memoization to your components and hooks at build time. Memoization means keeping a result and reusing it while the inputs that produced it stay the same. The compiler does that for the values, functions and JSX inside each component, which is the work you'd otherwise do by hand with `memo`, `useMemo` and `useCallback`.
+
+It makes renders that would give the same result as last time cheap or skips them entirely. It doesn't stop renders that are needed, and it leaves alone any component it can't prove is safe to cache.
+
+<Rule>React Compiler caches the values and JSX inside each component and reuses them while their inputs stay the same, so it skips renders that would give the same result, but anything whose state, props or context really changed still renders, and a component that breaks the Rules of React isn't compiled at all.</Rule>
+
+<HelpsToKnow>
+
+- [What a Render Costs](/docs/rendering-and-state/render-cost): what starts a render, how far it spreads, and what `memo` does.
+- [Where State Lives](/docs/rendering-and-state/where-state-lives): why where state is kept decides how much renders.
+
+</HelpsToKnow>
+
+## Why it exists
+
+When a component renders, everything below it renders too, unless something stops it. Before the compiler, stopping it was your job. You wrapped children in `memo`, wrapped objects in `useMemo` and functions in `useCallback` so their props stayed the same, and kept every dependency array correct.
+
+That's easy to get almost right. One inline style object or arrow function passed as a prop makes a `memo` child render every time, and nothing warns you. The code also gets harder to read, and most apps memoize only the few places someone happened to profile.
+
+The compiler does this everywhere, at build time, from the code you already write. React reports that it has shipped in Meta's apps, including the Meta Quest Store, where some interactions got more than 2.5 times faster.
+
+## How it works
+
+### What the compiled code does
+
+The compiler rewrites each component so that every value it computes is kept in a small cache that belongs to that component. On each render, the component checks whether the inputs to each value changed. If they didn't, it reuses the cached value instead of computing it again.
+
+```tsx title="product-row.tsx"
+function ProductRow({ product, onSelect }) {
+  const price = formatPrice(product.price);
+  return (
+    <Pressable onPress={() => onSelect(product.id)}>
+      <Text>{product.name}</Text>
+      <Text>{price}</Text>
+    </Pressable>
+  );
+}
+```
+
+The compiled output looks roughly like this, shortened:
+
+```tsx title="product-row.tsx (compiled, shortened)"
+import { c as _c } from "react/compiler-runtime";
+
+function ProductRow({ product, onSelect }) {
+  const $ = _c(13); // this component's cache, 13 slots
+
+  let price;
+  if ($[0] !== product.price) {
+    price = formatPrice(product.price);
+    $[0] = product.price;
+    $[1] = price;
+  } else {
+    price = $[1]; // same price as last time, so reuse it
+  }
+
+  // The same check wraps the onPress function, each <Text>,
+  // and the <Pressable> that holds them.
+  // ...
+}
+```
+
+Each piece is checked on its own, so a change to `product.name` rebuilds only the `<Text>` that shows the name and the `<Pressable>` around it. The price isn't formatted again, and the `onPress` function stays the same object. The compiler can also cache code after an early `return` or inside a condition, which hooks like `useMemo` can't do.
+
+### How a child gets skipped
+
+The compiler doesn't wrap your components in `memo`. A child is skipped another way: its compiled parent returns the same JSX element as last time, taken from its cache. When React sees the exact same element, it knows nothing about that child's props changed and skips the child and everything below it.
+
+<Diagram
+  name="rendering-and-state/react-compiler/how-a-child-is-skipped"
+  alt="Three columns with a legend of solid orange boxes for components that render and dashed boxes for skipped ones. Each column shows a parent box, a Row item={item} box below it, and a Text box below that. First column, Without the compiler, Screen's state changes: Screen, Row and Text are all solid. A red note says a new Row element every time, so Row and everything below it render. Second column, Compiled parent, Screen's state changes: Screen, compiled, returns the cached Row, is solid, and Row and Text are dashed. A blue note says Screen hands React the same Row element as last time, so React skips Row and everything below it. Third column, Parent isn't compiled, for example a library component: LibraryList, not compiled, and Row, compiled, are solid, and Text is dashed. A blue note says Row has no memo wrapper, so it renders, but its cached JSX still lets React skip its children. Caption: the compiler doesn't wrap components in memo. A child is skipped because its compiled parent hands React the same element as last time. Under a parent that isn't compiled, the child renders as it always did."
+/>
+
+This matters where your component is rendered by a component the compiler didn't touch, such as one from a library. When that component renders, yours renders too, as it would without the compiler, unless the library skips it on its own. React Native's lists do: each row sits inside a cell that skips rendering when its props are the same. Your component's own cache still saves the work inside it and skips its children.
+
+### What it compiles
+
+By default the compiler looks for components and hooks by their shape: a function named like a component (`ProductRow`) or a hook (`useCart`) that returns JSX or calls hooks. Other functions aren't compiled on their own, but a call to one inside a component is cached like any other value. Class components aren't compiled.
+
+Compilation is per component. A component the compiler can't handle is left as you wrote it, and the rest of the file is still compiled.
+
+### When it leaves a component alone
+
+The compiler relies on the [Rules of React](https://react.dev/reference/rules): a component must give the same output for the same props, state and context, and must not change values during render. When it finds code that might break these rules, it doesn't compile that component, because caching it could change what your app does.
+
+It does this quietly. The build succeeds, the component works as before, and it simply isn't optimized. Common reasons in a React Native app:
+
+- **Reading or writing `ref.current` during render.** Refs are for event handlers and effects.
+- **Changing a value you got from a hook.** For example, setting a Reanimated shared value with `offset.value = 100`. The compiler reports "This value cannot be modified" and skips the component. Use `offset.set(100)` and `offset.get()` instead, which Reanimated recommends for this reason.
+- **Changing variables outside the component during render**, like a module-level counter.
+
+The lint rules described below point to each of these at the line where it happens.
+
+<UnderTheHood title="a broken rule the compiler doesn't catch">
+
+The compiler can't see every broken rule. Changing an object or array in place, as in `items.push(item)` or `items.sort()`, often compiles fine. The compiler assumes the object only changes when it's replaced, so it keeps reusing the result it cached for that object.
+
+Without the compiler, such code often happened to work, because the component computed everything again on every render. With it, the screen can keep showing the old data. See [the pitfall below](#a-list-stops-showing-new-items).
+
+</UnderTheHood>
+
+## Turning it on
+
+### In an Expo app
+
+New projects from `create-expo-app` have had the compiler on since SDK 54. It's this setting in the app config, which you can add to an older project:
+
+```json title="app.json"
+{
+  "expo": {
+    "experiments": {
+      "reactCompiler": true
+    }
+  }
+}
+```
+
+From SDK 54, `babel-preset-expo` sets up the Babel plugin for you. Restart Metro with `npx expo start --clear` after changing it. Expo runs the compiler only on your app's code, not on packages in `node_modules`, and only on code that runs in the app, not on the server.
+
+To turn it on one folder at a time, pass a `sources` filter to the compiler options in `babel.config.js`. To leave out a single component, put the `"use no memo"` directive as the first line of its body.
+
+### In a React Native app without Expo
+
+The React Native template doesn't turn the compiler on. Install the plugin and add it to your Babel config:
+
+```sh
+npm install -D --save-exact babel-plugin-react-compiler@latest
+```
+
+```js title="babel.config.js"
+module.exports = {
+  presets: ["module:@react-native/babel-preset"],
+  plugins: ["babel-plugin-react-compiler"],
+};
+```
+
+The compiler has to run before every other Babel transform, so it sees your code as written. Babel runs plugins before presets, so listing it in `plugins` does that. If you have other plugins, list it first.
+
+The compiled code needs React 19, which React Native has used since 0.78. On older versions, also install `react-compiler-runtime` and set the plugin's `target` option to `"18"`.
+
+React recommends pinning the exact version, since a new version can change what gets cached. Upgrade it on purpose and test when you do.
+
+### Seeing that it works
+
+React Native DevTools includes the React DevTools Components panel, and it shows a **Memo ✨** badge next to every component the compiler optimized. A component without the badge wasn't compiled, either because of its name or because it broke a rule.
+
+The lint rules tell you why. They ship in `eslint-plugin-react-hooks`, in its `recommended` preset. Expo's lint config includes them from SDK 55, so `npx expo lint` reports them. An error from one of these rules means the compiler skipped that component.
+
+## What it can't fix
+
+The compiler only skips work whose result would be the same. Everything on [What a Render Costs](/docs/rendering-and-state/render-cost) about real updates still applies.
+
+<Diagram
+  name="rendering-and-state/react-compiler/what-still-renders"
+  alt="Two columns with a legend of solid orange boxes for work that renders and dashed boxes for skipped work. Left, Skipped for you, three dashed boxes: a child whose props didn't change, under a compiled parent; a value or function whose inputs didn't change; JSX whose inputs didn't change. A blue note says the compiler only skips work that would give the same result, and never stops an update that has to happen. Right, Still renders, four solid boxes: the component whose state changed; a child whose props really changed; every reader of a context that changed; children of a component that isn't compiled, a library's or one that breaks a Rule of React. Below them a red box: work that changes every frame, like an animation, still costs a render each frame. Caption: the compiler removes renders whose result would be the same as last time. Updates that change something still render, so where state lives and what reads it still decide the cost."
+/>
+
+- **State kept too high.** If a screen owns the text of a search box, every keystroke renders the screen and every child that gets the text. The compiler caches the rest of the screen, but the screen itself still runs on every keystroke. Keeping state close to where it's used still matters, as [Where State Lives](/docs/rendering-and-state/where-state-lives) explains.
+- **Context.** Every component that reads a context renders when its value changes. The compiler keeps a provider's value the same object until its contents change, but a real change still reaches every reader. See [Context](/docs/rendering-and-state/context).
+- **Work every frame.** An animation, a gesture or scrolling that goes through React state renders on every frame, compiled or not. That work belongs on the UI thread, as [Animations](/docs/rendering-and-state/animations) explains.
+- **Long lists.** Caching rows doesn't decide how many rows exist. [Lists](/docs/rendering-and-state/lists) covers that.
+- **Slow code outside render.** A slow effect, a heavy calculation in an event handler, or a slow native call costs the same as before.
+
+## Hand-written memoization with the compiler
+
+For new code, let the compiler do it and skip `memo`, `useMemo` and `useCallback`. Reach for them when you need exact control, for example when a value is an effect dependency and the effect must run only when that value changes in a specific way.
+
+For existing code, React recommends leaving hand-written memoization in place. Removing it can change what the compiler produces. If you do remove it, test the screens it touches.
+
+`memo` is still useful in one place the compiler doesn't cover: an expensive component rendered by a library component that doesn't skip it, when you want it skipped while its props stay the same.
+
+## Common pitfalls
+
+### A list stops showing new items
+
+After turning on the compiler, adding an item doesn't show up, or a sorted list stays in the old order. The code changes an array in place, as in `items.push(item)` followed by a state update. The compiled component sees the same array as before and reuses what it cached for it.
+
+**Create a new array or object when the data changes, as in `setItems([...items, item])` or `[...items].sort(byPrice)`.** To check whether the compiler is involved, add `"use no memo"` to the component. If the bug goes away, look for a value that's changed in place.
+
+### Components that use Reanimated have no Memo badge
+
+DevTools shows no **Memo ✨** badge on components that animate with Reanimated, and the linter reports "This value cannot be modified". The code writes `sharedValue.value = ...` in a handler. That changes a value returned from a hook, so the compiler skips the component.
+
+**Use `sharedValue.set(...)` and `sharedValue.get()` instead of reading and writing `.value`.**
+
+### A component isn't compiled and nothing says why
+
+A component never gets the badge, and the build shows no error. Either its name doesn't look like a component, such as a lowercase `renderRow` function that returns JSX, or it breaks a Rule of React and the compiler skipped it quietly.
+
+**Run the linter (`npx expo lint`, or ESLint with `eslint-plugin-react-hooks`) and fix what it reports for that component. Turn helpers that return JSX into components with capitalized names.**
+
+<WhatThisReplaced>
+
+Before the compiler, memoization was manual. Class components used `shouldComponentUpdate` or `PureComponent`. React 16.6 added `memo` for function components in 2018, and React 16.8 added `useMemo` and `useCallback` with hooks in 2019. These still work, and the compiler does the same job automatically.
+
+React first showed the compiler as "React Forget" in 2021. Version 1.0 came out in October 2025. See the [Timeline](/docs/history/timeline) for when React versions arrived in React Native.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="What a Render Costs" href="/docs/rendering-and-state/render-cost" description="What starts a render, and how far it spreads." />
+  <Card title="Where State Lives" href="/docs/rendering-and-state/where-state-lives" description="Owning state, subscribing to a store, and choosing a home." />
+  <Card title="Context" href="/docs/rendering-and-state/context" description="Why one changed field re-renders every consumer." />
+  <Card title="Animations" href="/docs/rendering-and-state/animations" description="Why values that change every frame skip React." />
+</Cards>
+
+## Sources
+
+- [React Compiler v1.0](https://react.dev/blog/2025/10/07/react-compiler-1), React blog, October 2025 (Meta Quest Store results, works on React Native, Expo SDK 54 default, pinning the version, conditional memoization)
+- [Introduction](https://react.dev/learn/react-compiler/introduction), [Installation](https://react.dev/learn/react-compiler/installation) and [Debugging](https://react.dev/learn/react-compiler/debugging), React docs (what it memoizes, Babel plugin first, Memo ✨ badge, keeping existing `useMemo` and `useCallback`)
+- [compilationMode](https://react.dev/reference/react-compiler/compilationMode), [target](https://react.dev/reference/react-compiler/target) and [use no memo](https://react.dev/reference/react-compiler/directives/use-no-memo), React docs
+- [Rules of React](https://react.dev/reference/rules), React docs
+- [React Compiler](https://docs.expo.dev/guides/react-compiler/), Expo docs (`experiments.reactCompiler`, app code only, `sources`, lint rules in `eslint-config-expo` from SDK 55)
+- [useSharedValue](https://docs.swmansion.com/react-native-reanimated/docs/core/useSharedValue/), Reanimated docs (`get` and `set` with React Compiler)
+- [React Native 0.78](https://reactnative.dev/blog/2025/02/19/react-native-0.78), React Native blog (React 19)
+- babel-plugin-react-compiler 1.0.0, compiled output and compile events for the examples on this page; run with React 19.2 to confirm a compiled parent skips its child, an uncompiled parent doesn't, and an array changed in place shows stale data
+- babel-preset-expo 58.0.27 and expo-template-default 58.0.36 (compiler gated on `experiments.reactCompiler`, skipped for `node_modules` and server code); @react-native-community/template 0.88.1 (no compiler in `babel.config.js`)
