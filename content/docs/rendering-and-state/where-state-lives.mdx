@@ -2,3 +2,217 @@
 title: "Where State Lives"
 description: "The difference between owning state and subscribing to it."
 ---
+
+Every piece of state has a home. It's either kept by a component, through `useState` or `useReducer`, or kept in a store outside React that components read from. A component that keeps state owns it: when the state changes, React renders that component and everything below it. A component that reads a store subscribes to it: when the store changes, it renders only if the part it reads changed.
+
+Where you put a piece of state decides how much of the screen renders when it changes. In React Native, all of that work runs on the JavaScript thread, so moving state to a better home is often the cheapest way to make a screen respond faster.
+
+<Rule>State kept in a component renders that component and everything below it when it changes, while a store renders only the components that read the part that changed, so keep state as low in the tree as the components that use it, and move state that distant parts of the app share into a store.</Rule>
+
+<HelpsToKnow>
+
+- [What a Render Costs](/docs/rendering-and-state/render-cost): what starts a render, how far it spreads, and how to see it in DevTools.
+- [Two Kinds of Updates](/docs/rendering-and-state): which changes go through React, and which should skip it.
+
+</HelpsToKnow>
+
+## Why it exists
+
+React gives components one built-in way to share state: keep it in their closest common parent and pass it down as props. That's called lifting state up, and it keeps the data flow easy to follow. But every time you lift a piece of state, the component that owns it moves higher, and more of the tree renders when it changes.
+
+On a small screen that's fine. On a screen with a long list, a heavy chart, or a parent that sits above every screen, one lifted value can make a keystroke or a tap render hundreds of components. Where state lives is how you keep the convenience of sharing without paying for it on every update.
+
+## When you don't need this
+
+State that changes rarely can live almost anywhere. A signed-in user, a theme or a language setting changes a few times per session, so a render of the whole app when it does is fine.
+
+Don't add a store for state one screen uses, either. `useState` in the right component is the simplest home there is, and it goes away with the component, which is often what you want.
+
+## How it works
+
+### Owning state
+
+When a component calls its state setter, React renders that component and every component it returns, all the way down. Components above it don't render, and neither do components in other branches. So the owner's position in the tree sets the size of every update to that state.
+
+<Diagram
+  name="rendering-and-state/where-state-lives/owning-or-subscribing"
+  alt="Two versions of the same component tree, split by a dashed line. A legend shows solid orange boxes for components that render and dashed boxes for skipped ones. Left, state in the screen: useState. ShopScreen owns cartCount, and every component below it is solid: Header, CartBadge under Header, ProductList, two Rows, and AddButton under a Row. A blue note says AddButton calls setCartCount, passed down as a prop, and a red note says every component below the owner renders. Right, state in a store: a selector. An orange ellipse, cart store outside React, sits beside the tree. ShopScreen, Header, ProductList, both Rows and AddButton are dashed. A blue arrow labelled add(item) goes from AddButton to the store, and a blue arrow labelled count changed goes from the store to the only solid box, CartBadge, reads count. A red note says only the component that reads the change renders. Caption: state in a component renders its owner and everything below it. A store renders only the components whose selected value changed. AddButton only calls an action, so it never renders."
+/>
+
+The two ways around it below keep the state in a component, but change which component owns it or what that component creates.
+
+### Moving the state down
+
+If only one part of a screen reads a piece of state, give that state to that part. A comment draft is a typical case: the screen doesn't need the text until it's sent, so the box that edits it can own it.
+
+```tsx title="comment-box.tsx"
+// PostScreen used to own draft, so every keystroke rendered the post and all its comments
+function CommentBox({ postId }: { postId: string }) {
+  const [draft, setDraft] = useState("");
+  return (
+    <View>
+      <TextInput value={draft} onChangeText={setDraft} />
+      <Button title="Send" onPress={() => sendComment(postId, draft)} />
+    </View>
+  );
+}
+```
+
+Now each keystroke renders `CommentBox` and its input, and nothing else. The screen gets the text only when it needs it, through the action that sends it.
+
+### Passing content from above
+
+Sometimes the state has to sit above the content, because the component that owns it wraps that content. A section that expands, a header that collapses, or a provider that wraps the whole screen all work this way. If the wrapper takes the content as `children` instead of creating it, changing its state doesn't render the content.
+
+```tsx title="expandable.tsx"
+function Expandable({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <View>
+      <View style={{ maxHeight: open ? undefined : 120, overflow: "hidden" }}>
+        {children}
+      </View>
+      <Pressable onPress={() => setOpen(!open)}>
+        <Text>{open ? "Show less" : "Show more"}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+// In PostScreen: <PostBody /> is created here, so tapping Show more doesn't render it
+<Expandable>
+  <PostBody post={post} />
+</Expandable>
+```
+
+The `PostBody` element was created by `PostScreen`, which didn't render, so it's the same element as last time and React skips it. The wrapper and its button render, and the body stays as it was.
+
+<Diagram
+  name="rendering-and-state/where-state-lives/making-an-update-smaller"
+  alt="Three small component trees side by side, with a legend of solid orange boxes for components that render and dashed boxes for skipped ones. First, Before, typing a comment: PostScreen owns draft, and PostBody, Comments, Comment x 40 and TextInput are all solid. A red note says every keystroke renders all 44 components. Second, Move the state down, typing a comment: PostScreen, PostBody and Comments are dashed, and CommentBox, owns draft, and its TextInput are solid. A note says only CommentBox and its input render. Third, Pass content from above, tapping Show more: PostScreen, creates PostBody, is dashed. Below it Expandable, owns open, is solid, with a solid Pressable and a dashed PostBody, as children. A note says Expandable renders, but PostBody was made above it. Caption: an update renders the component that owns the state and what it creates. Moving the state down, or passing the heavy part in from above as children, leaves the rest of the screen alone."
+/>
+
+### Subscribing to a store
+
+Some state is read in places far apart: a cart count in a tab bar badge and on a product screen, or a user's settings on half the screens in the app. Lifting it means lifting it above all of them, usually to the root, and then every change renders the whole app.
+
+A store keeps that state outside React instead. Zustand, Redux and Jotai are common examples. Components read it through a hook with a selector, a small function that picks the part they need, and each one renders only when its own part changes. Components that only change the store, by calling its actions, don't render at all.
+
+```tsx title="cart-store.ts"
+import { create } from "zustand";
+
+type CartState = { items: CartItem[]; add: (item: CartItem) => void };
+
+export const useCart = create<CartState>()((set) => ({
+  items: [],
+  add: (item) => set((s) => ({ items: [...s.items, item] })),
+}));
+
+// Renders only when the number of items changes
+function CartBadge() {
+  const count = useCart((s) => s.items.length);
+  return <Text>{count}</Text>;
+}
+
+// Never renders because of the cart: add is the same function every time
+function AddButton({ item }: { item: CartItem }) {
+  const add = useCart((s) => s.add);
+  return <Button title="Add" onPress={() => add(item)} />;
+}
+```
+
+The parent components don't pass anything down, so they have no reason to render. A store doesn't make an update cheaper, it makes it smaller: the work is still JavaScript, but only the components that read the change do it.
+
+[Context](/docs/rendering-and-state/context) can also reach distant components without props, but it has no selector. Every component that reads a context renders when any part of its value changes.
+
+<UnderTheHood title="how a store decides who renders">
+
+Zustand and Redux are built on React's `useSyncExternalStore` hook. Each subscribed component gives React a function that reads its value from the store, which is your selector. When the store changes, it tells every subscriber, and React calls each one's selector and compares the result with the last one using `Object.is`. Only the components whose result differs are rendered.
+
+So every selector runs on every store change, even in components that end up skipped. Keep selectors cheap, and return values that stay the same when nothing they depend on changed. React also renders store changes as urgent updates, so they can't be paused like a transition. [Concurrent Features](/docs/new-architecture/concurrent-features) covers what happens when a store changes in the middle of one.
+
+</UnderTheHood>
+
+## Choosing a home
+
+| Kind of state | Where it fits |
+| --- | --- |
+| Used by one component, like a draft, an open menu, a pressed state | That component, with `useState`. |
+| Shared by part of one screen | The lowest component that contains every reader. |
+| Read in places far apart, and changes often | A store, with a selector in each reader. |
+| Read almost everywhere, and changes rarely, like a theme or the signed-in user | [Context](/docs/rendering-and-state/context) is fine. |
+| Data from your server | A query cache, like TanStack Query. [Fetching and Caching](/docs/data/fetching-and-caching) covers why it isn't the same as app state. |
+| Which item a screen shows | The route's params, so a link can open it. [Expo Router](/docs/expo/expo-router) covers URLs for screens. |
+| Changes every frame, like a scroll position or a finger | A shared value on the UI thread, not state. [Animations](/docs/rendering-and-state/animations) covers why. |
+| Has to survive the app being closed | Storage on the device, often behind a store. [Storage](/docs/data/storage) covers the options. |
+
+Start with the first row and move down only when a real reader needs it. Moving state into a store later is a small change, and moving it back down is rarely done.
+
+## Screens that stay mounted
+
+A phone app keeps more of its tree alive than a web page does. When you push a screen onto a stack, the screens below it stay mounted, so you can go back without rebuilding them. Tabs you've visited stay mounted too.
+
+That has two effects on where state lives:
+
+- **Components on hidden screens still subscribe.** In Expo Router, screens below the top of a stack are never paused, so a component three screens back that reads a store renders every time that store changes. React Navigation behaves the same by default. Its `freezeOnBlur` option, or `enableFreeze()` from `react-native-screens`, pauses hidden screens instead, and Expo Router ignores it.
+- **State in a screen ends with the screen.** Going back pops the top screen and unmounts it, so its `useState` values are gone. Opening it again starts fresh. State that should outlive a visit belongs in a store, or in the route's params if it describes what the screen shows.
+
+## Common pitfalls
+
+### Typing in one field renders the whole form
+
+Every keystroke in a long form is slow, and the Profiler shows every field rendering. All the field values are kept in one object at the top of the form, so each change renders the form and every field in it.
+
+**Give each field its own state, or use a form library that keeps values outside React, and collect the values when the form is submitted.** Fields that need each other's values, like a password and its confirmation, can share a small parent.
+
+### A component renders on every store change
+
+A component reads one field from a store, but renders whenever anything in the store changes. Its selector returns the whole state, as in `useCart()` with no selector, or a new object on every call, like `(s) => ({ count: s.items.length })`. A new object is never equal to the last one under `Object.is`.
+
+**Select the smallest value you need, like `(s) => s.items.length`, and select several values with separate hooks.** For a selector that has to return an object or array, wrap it in Zustand's `useShallow`, or use a memoized selector in Redux. In development, Redux warns about this with "Selector unknown returned a different result when called with the same parameters".
+
+### "Maximum update depth exceeded" after adding a selector
+
+The app crashes as soon as a component that reads a store mounts. In development, "The result of getSnapshot should be cached to avoid an infinite loop" is logged just before it. In Zustand 5, a selector that returns a new object or array every time makes React think the store changed while it's rendering, so it renders again, forever.
+
+**Return a value from the store as it is, or wrap the selector in `useShallow` so it returns the same object when its contents are equal.**
+
+### State resets when you come back to a screen
+
+A user fills in part of a screen, goes back, opens it again, and their input is gone. The state lived in the screen, and going back unmounted it.
+
+**Move state that should outlive a visit into a store, and clear it on purpose when it's done.**
+
+### Props copied into state go stale
+
+A component starts its state from a prop, as in `useState(user.name)`, and then doesn't update when the prop changes. `useState` uses its argument only on the first render, so the copy keeps the old value.
+
+**Read the prop directly instead of copying it. If the component really needs its own editable copy, give it a `key` from the data, like `key={user.id}`, so React starts it fresh when the data changes.**
+
+<WhatThisReplaced>
+
+The rules for owning state haven't changed, but subscribing to a store has. Before React 18, which came to React Native in 0.69, store libraries subscribed in an effect and forced a render themselves. Under [concurrent rendering](/docs/new-architecture/concurrent-features), that could show two parts of the screen reading different versions of the same store. `useSyncExternalStore` was added to fix that, and React Redux 8 and later, and Zustand, now use it. See the [Timeline](/docs/history/timeline) for when concurrent rendering arrived.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="What a Render Costs" href="/docs/rendering-and-state/render-cost" description="What starts a render, and how far it spreads." />
+  <Card title="Fetching and Caching" href="/docs/data/fetching-and-caching" description="Why server data belongs in a cache, not app state." />
+  <Card title="Native Navigation" href="/docs/native-ui/native-navigation" description="Stacks and tabs, and which screens stay mounted." />
+  <Card title="Concurrent Features" href="/docs/new-architecture/concurrent-features" description="Marking an update as one that can wait, and how stores fit in." />
+</Cards>
+
+## Sources
+
+- [Sharing State Between Components](https://react.dev/learn/sharing-state-between-components) and [Preserving and Resetting State](https://react.dev/learn/preserving-and-resetting-state), React docs
+- [Choosing the State Structure](https://react.dev/learn/choosing-the-state-structure), React docs (don't copy props into state)
+- [useSyncExternalStore](https://react.dev/reference/react/useSyncExternalStore), React docs (`Object.is` on each snapshot, caching `getSnapshot`)
+- [ReactFiberHooks.js](https://github.com/facebook/react/blob/main/packages/react-reconciler/src/ReactFiberHooks.js), React source (store changes checked per subscriber and rendered on the sync lane)
+- [useShallow](https://zustand.docs.pmnd.rs/reference/hooks/use-shallow) and [Migrating to v5](https://zustand.docs.pmnd.rs/reference/migrations/migrating-to-v5), Zustand docs (selectors that return new references)
+- [Hooks: useSelector](https://react-redux.js.org/api/hooks#useselector), React Redux docs (reference equality, development checks)
+- [Native Stack Navigator](https://reactnavigation.org/docs/native-stack-navigator#freezeonblur), React Navigation docs (`freezeOnBlur`, off by default)
+- expo-router 58.0.33 source, `react-navigation/native-stack/views/NativeStackView.native.js` (`freezeOnBlur: false` for every screen)
+- [What is tearing?](https://github.com/reactwg/react-18/discussions/69), React 18 working group
+- [React Native 0.69](https://reactnative.dev/blog/2022/06/21/version-069), React Native blog (React 18)
