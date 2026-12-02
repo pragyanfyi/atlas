@@ -2,3 +2,287 @@
 title: "Fetching and Caching"
 description: "The difference between server state and client state."
 ---
+
+Fetching is asking a server for data. Caching is keeping the answer in memory, so the next screen that needs it can show it right away instead of waiting for another request. Data you fetch is usually called server state: a feed, a profile, a price. Your app shows it, but the server owns it. Client state is the opposite: a draft, the selected tab, whether a sheet is open. Your app owns it, and no one else can change it.
+
+In code the two look the same, since both end up as a value a component renders. They behave differently. Client state only changes when your app changes it, so the copy in memory is always the right one. Server state changes on the server, because of other users, other devices or a job that ran overnight, so the copy in memory starts going out of date as soon as it arrives. A query cache, like TanStack Query, is built for that kind of data. It keeps each answer along with how old it is, shares it with every component that asks, and asks the server again when it should.
+
+<Rule>Data from a server is a copy that goes out of date as soon as it arrives, so keep it in a query cache that knows how old each answer is and when to fetch it again, and keep only the state your app owns in components and stores.</Rule>
+
+<HelpsToKnow>
+
+- [Three Places for Data](/docs/data): memory, the device and a server, and which copy is the real one.
+- [Where State Lives](/docs/rendering-and-state/where-state-lives): component state, stores, and which components each one renders.
+- [Threads](/docs/foundations/threads): why a request doesn't block the JavaScript thread, but reading a big answer does.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Fetching in an effect works for one screen:
+
+```tsx title="profile-screen.tsx"
+function ProfileScreen({ id }: { id: number }) {
+  const [user, setUser] = useState<User | null>(null);
+
+  useEffect(() => {
+    fetch(`https://api.example.com/users/${id}`)
+      .then((res) => res.json())
+      .then(setUser);
+  }, [id]);
+
+  if (!user) return <Spinner />;
+  return <Profile user={user} />;
+}
+```
+
+Everything else is left to you. There's no error state and no retry. If `id` changes while a request is still running, the older answer can arrive last and replace the newer one. If a header on the same screen also needs this user, it sends its own request and keeps its own copy, and the two can disagree after an edit. Going back to the screen shows a spinner again, or shows an old answer that never refreshes, depending on whether the screen stayed mounted. Nothing decides when the data is too old.
+
+Every app that grows ends up writing that code. A query cache is that code, written once. Copying server data into a store like Zustand fixes the sharing, but not the age: the store has no idea when its copy went stale, so something still has to decide when to fetch again.
+
+## When you don't need this
+
+- **Requests that only send something.** Logging an event or sending feedback returns nothing a screen shows again. A plain `fetch` is fine.
+- **Data the user creates and expects to work offline.** Notes, tasks and messages written without a network belong in a database on the device that syncs with the server. [Offline and Sync](/docs/data/offline-and-sync) covers that.
+- **Data the server pushes.** A chat or a live score that arrives over a WebSocket or a sync engine has its own way of staying current. You can still write what arrives into the query cache, but the cache isn't what keeps it up to date.
+
+## How it works
+
+### One entry per key
+
+A query cache stores each answer under a key you choose. The key names the data, like `["post", 42]` for post 42, and the function next to it says how to fetch it. Every component that asks for the same key gets the same entry.
+
+<Diagram
+  name="data/fetching-and-caching/one-entry-per-key"
+  alt="Three orange components at the top: Feed row, usePost(42); Post screen, usePost(42); Header, useUser(7). Arrows go down into a dashed band labelled query cache, in memory, holding two orange entries. The first, [&quot;post&quot;, 42]: data, fetched 12:00:03, stale, 2 screens use it. The second, [&quot;user&quot;, 7]: data, fetched 11:58:40, fresh, 1 screen uses it. Both post components point to the first entry, the header to the second. One arrow goes from the post entry down to a grey box, your API, labelled one request, even when both ask at the same time. A blue box says: same key, same entry, one request, one copy, and every screen that uses it renders when it changes. Caption: the key names the data. Components don't own the answer, the cache does, and it lends it to them."
+/>
+
+```ts title="post-query.ts"
+import { queryOptions, useQuery } from "@tanstack/react-query";
+
+// the key and how to fetch it, defined once and used everywhere
+export const postQuery = (id: number) =>
+  queryOptions({
+    queryKey: ["post", id],
+    queryFn: async ({ signal }) => {
+      const res = await fetch(`https://api.example.com/posts/${id}`, { signal });
+      // fetch only rejects when the request fails, not on a 404 or a 500
+      if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+      return (await res.json()) as Post;
+    },
+  });
+
+export const usePost = (id: number) => useQuery(postQuery(id));
+```
+
+<RepoCard owner="TanStack" repo="query" />
+
+Three things follow from keeping one entry per key:
+
+- **One request at a time per key.** When two components mount together and both ask for post 42, the second one joins the request the first one started.
+- **One copy.** After an edit, every screen showing post 42 shows the new version, because there's only one version to show.
+- **Renders only where something changed.** A new answer is compared with the old one, and parts that didn't change keep the same object. A row whose data is the same object as before can skip its render, as [What a Render Costs](/docs/rendering-and-state/render-cost) explains.
+
+Passing `signal` to `fetch` lets the cache cancel the request. If every component using the key unmounts before the answer arrives, the request is aborted instead of finishing for nothing.
+
+### Fresh, stale and removed
+
+Each entry moves through four states. How long it stays in each one is set by two options, `staleTime` and `gcTime`.
+
+<Diagram
+  name="data/fetching-and-caching/fresh-stale-removed"
+  alt="A timeline from left to right with four boxes. Fresh, orange: shown, no request. Stale, dashed orange: shown, fetched again on the next trigger. Inactive, grey: no screen uses it, still in memory. Removed, dashed grey. Under the timeline, the points between them: staleTime (default 0), last screen using it unmounts, gcTime (default 5 min). Below, What a screen sees when it mounts, three boxes. No entry, red: spinner, then data. Stale entry, orange: data at once, fetched again behind it. Fresh entry, orange: data at once, no request. A blue box says: stale doesn't mean hidden. With the default staleTime of 0, every answer is stale as soon as it arrives, and it's still shown while the cache asks again. Caption: staleTime decides when to ask again. gcTime decides how long an unused answer is kept."
+/>
+
+- **Fresh** data is shown and never fetched again on its own. It stays fresh for `staleTime`, which is 0 by default.
+- **Stale** data is still shown. Stale only means the cache will fetch it again at the next chance it gets, covered [below](#what-makes-it-fetch-again).
+- **Inactive** data has no component using it. It stays in memory, so a screen that opens again soon shows it at once.
+- **Removed** data is gone. After `gcTime`, 5 minutes by default, an inactive entry is deleted, and the next screen that asks starts with a spinner.
+
+The default `staleTime` of 0 is careful: it never trusts an answer, so every chance to fetch again is taken. That's right for a price or a feed, and wasteful for data that changes once a day. Set it per kind of data, from how long you're willing to show an old answer:
+
+```ts title="query-client.ts"
+import { QueryClient } from "@tanstack/react-query";
+
+export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: { staleTime: 30 * 1000 }, // most data: fine for 30 seconds
+  },
+});
+
+// per query: a list of countries can stay fresh until the app restarts
+// useQuery({ queryKey: ["countries"], queryFn: getCountries, staleTime: Infinity });
+```
+
+### What makes it fetch again
+
+A stale entry doesn't fetch again by itself. Something has to happen first: a component that uses it mounts, the app comes back to the foreground, the network comes back, or your code invalidates it. Each of these has an option, and each one only fetches when the data is stale. Invalidating is the exception, since it marks the data stale first.
+
+On a phone, two of those never happen out of the box.
+
+<Diagram
+  name="data/fetching-and-caching/what-refetches"
+  alt="A table of five rows with three columns: what happens, option, out of the box in React Native. A screen that uses it mounts, refetchOnMount: fetches again, orange. The app comes back to the foreground, grey, refetchOnWindowFocus: never, no window focus, wire AppState to focusManager, dashed red. The network comes back, grey, refetchOnReconnect: never, always online, wire NetInfo to onlineManager, dashed red. You go back to a screen in a stack, none, it's not a mount: never, it stayed mounted, subscribe only while focused, dashed red. You invalidate it after a change, invalidateQueries: fetches again, even if fresh, orange. A blue box says: out of the box, only a mount or your own invalidation fetches again. The rest needs wiring to the phone's own events. Caption: grey is the phone, orange is your app. The library listens for browser events, which React Native doesn't have."
+/>
+
+## Connecting the cache to the phone
+
+TanStack Query learns about focus and the network from browser events: the page becoming visible, and the browser going online or offline. React Native has no `document` and doesn't send those events. So out of the box, the cache thinks your app is always in front of the user and always online.
+
+That has two costs. An app that comes back after an hour in the background shows hour-old data and doesn't fetch it again. And a request made without a network fails, is retried three times after 1, 2 and 4 seconds, and then shows an error, instead of waiting for the network to come back.
+
+The fix is a few lines in your app's setup, telling the cache about the phone's own events. `AppState` comes with React Native. NetInfo is `@react-native-community/netinfo`, and `expo-network` works the same way.
+
+```ts title="query-setup.ts"
+import NetInfo from "@react-native-community/netinfo";
+import { focusManager, onlineManager } from "@tanstack/react-query";
+import { AppState } from "react-native";
+
+// fetch stale queries again when the app comes back to the foreground
+AppState.addEventListener("change", (status) => {
+  focusManager.setFocused(status === "active");
+});
+
+// pause requests while offline, and fetch again when the network is back
+onlineManager.setEventListener((setOnline) =>
+  NetInfo.addEventListener((state) => setOnline(!!state.isConnected)),
+);
+```
+
+With the network wired up, a query that starts offline is paused instead of failed. It shows its last data, or keeps loading, and runs as soon as the phone is online again.
+
+## Screens that stay mounted
+
+On the web, leaving a page unmounts it. In a native stack, the screen you leave stays mounted under the one you opened, and tabs you've visited stay mounted next to the one you're on. [Where State Lives](/docs/rendering-and-state/where-state-lives#screens-that-stay-mounted) covers why.
+
+For the cache, that means two things. Going back to a screen isn't a mount, so it doesn't fetch stale data again. And a screen that's hidden still renders every time its data changes, because its components are still using the entry.
+
+One option fixes both. `subscribed` tells a query whether to listen to the cache. Tie it to whether the screen is focused:
+
+```tsx title="post-screen.tsx"
+import { useQuery } from "@tanstack/react-query";
+import { useIsFocused } from "expo-router";
+
+function PostScreen({ id }: { id: number }) {
+  const isFocused = useIsFocused(); // React Navigation has the same hook
+  const post = useQuery({ ...postQuery(id), subscribed: isFocused });
+  // ...
+}
+```
+
+While the screen is hidden, the query stops listening, so changes to the entry don't render it. When the screen is focused again, the query starts listening again, and the cache treats that like a mount: it shows the latest data and fetches it again if it's stale.
+
+## Changing data on the server
+
+Reading is half of it. When the user likes a post or edits their profile, the server's copy changes, and the cache's copy is now wrong. `useMutation` sends the change, and when it succeeds, you tell the cache which entries it affected.
+
+```ts title="use-like-post.ts"
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+
+export function useLikePost() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => api.likePost(id),
+    onSuccess: (_result, id) => {
+      // this post, and every list that might show it
+      queryClient.invalidateQueries({ queryKey: ["post", id] });
+      queryClient.invalidateQueries({ queryKey: ["feed"] });
+    },
+  });
+}
+```
+
+`invalidateQueries` marks every entry whose key starts with the one you pass as stale. Entries a screen is using right now are fetched again at once. The rest are fetched when a screen next uses them. When the server sends back the updated object, you can skip that request and write it into the cache directly with `queryClient.setQueryData`.
+
+To show the change before the server answers, update the cache in `onMutate` and put the old value back in `onError`. That's an optimistic update. It's enough when the network is usually there. When the change has to survive the app being closed with no network, it belongs in a database on the device instead, as [Offline and Sync](/docs/data/offline-and-sync) covers.
+
+## Keeping the cache across launches
+
+The query cache lives in memory, so a cold start begins with an empty cache and a spinner on every screen. A persister saves the cache to [storage on the device](/docs/data/storage) and loads it back at launch, so the first screen shows the last answers while new ones are fetched.
+
+```tsx title="app/_layout.tsx"
+import { createAsyncStoragePersister } from "@tanstack/query-async-storage-persister";
+import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
+import Storage from "expo-sqlite/kv-store";
+import { Stack } from "expo-router";
+import { queryClient } from "../query-client";
+
+const persister = createAsyncStoragePersister({ storage: Storage });
+
+export default function RootLayout() {
+  return (
+    <PersistQueryClientProvider client={queryClient} persistOptions={{ persister }}>
+      <Stack />
+    </PersistQueryClientProvider>
+  );
+}
+```
+
+A saved cache is thrown away after `maxAge`, 24 hours by default. Set `gcTime` to at least that long. Entries removed from memory after the default 5 minutes are also removed from what's saved, so the next launch has nothing to show for them.
+
+Only answers that succeeded are saved, and they keep the time they were fetched. With a short `staleTime` they come back stale, so each screen still fetches again once it mounts. Don't save anything sensitive this way: the persister writes plain, unencrypted data.
+
+<UnderTheHood>
+
+**Where a fetch runs.** React Native's `fetch` is the `whatwg-fetch` polyfill, built on React Native's own `XMLHttpRequest`, which calls the Networking native module. The request and the download run in native code, on `NSURLSession` on iOS and OkHttp on Android, so the JavaScript thread is free while you wait. The answer then comes back to JavaScript, and `res.json()` is `JSON.parse` on the JavaScript thread. A response of a few megabytes holds that thread long enough to drop frames, and nothing else in your JavaScript runs until it's done. When a screen stutters as data arrives, ask the server for less: a page of results instead of all of them, and only the fields the screen shows.
+
+</UnderTheHood>
+
+## Common pitfalls
+
+### A list still shows the old version after an edit
+
+The user edits an item, goes back, and the list shows the old title until they pull to refresh. The mutation changed the server, but nothing told the cache. **Invalidate every key the change affects in the mutation's `onSuccess`**, or write the server's answer into the cache with `setQueryData`.
+
+### Data is hours old when the app comes back from the background
+
+The user opens the app in the morning and sees last night's feed, with no request made. TanStack Query never hears that the app came back to the foreground. **Connect `focusManager` to `AppState`** once, in your app's setup.
+
+### Going back to a screen doesn't refresh it
+
+The detail screen shows new data, but the list underneath still shows the old one when you go back. The list stayed mounted, so nothing fetched it again. **Pass `subscribed: useIsFocused()` to the screen's queries**, and invalidate the list after any change made on the detail screen.
+
+### Offline requests show an error after a few seconds
+
+With no network, screens show an error instead of their last data and wait for nothing. The cache thinks the app is online, so it retries three times and gives up. **Connect `onlineManager` to NetInfo or `expo-network`**, so requests pause while offline and run when the network is back.
+
+### A 404 or a 500 is treated as success
+
+A screen renders with every field `undefined`, or crashes reading one, and the cache never retries. `fetch` resolves for any answer from the server, including errors, so the error page was cached as data. **Check `res.ok` in every query function and throw when it's false.**
+
+### The same data shows a spinner on every screen
+
+A screen that opens after another one already loaded the same post still shows a spinner. Its key is different: `["post", "42"]` where the other used `["post", 42]`, or an object with a different shape. **Build each key in one place**, with a function like `postQuery(id)` that returns `queryOptions({ queryKey, queryFn })`, and use it everywhere.
+
+### Server data copied into a store goes out of date
+
+A Zustand store holds the user's profile, set once after sign-in. A change made on another device never shows up, because nothing refreshes the store. **Read server data with `useQuery` where it's used**, and keep only the state your app owns in the store.
+
+<WhatThisReplaced>
+
+Fetching changed less than most of React Native. `fetch` has always been a polyfill over the Networking native module. Under the [old architecture](/docs/history/the-bridge), its request and every progress event crossed the bridge as queued messages. Today the same module is a [TurboModule](/docs/new-architecture/turbomodules) called through JSI, but a request is still async and the answer still arrives as text for JavaScript to parse. What did change is the advice around it: fetching in an effect and copying answers into a global store gave way to query caches, around the same time as on the web.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Three Places for Data" href="/docs/data" description="Memory, the device and a server, and which copy is the real one." />
+  <Card title="Where State Lives" href="/docs/rendering-and-state/where-state-lives" description="Component state, stores, and which one renders what." />
+  <Card title="Storage" href="/docs/data/storage" description="The options for storing data on the device, including a saved cache." />
+  <Card title="Native Navigation" href="/docs/native-ui/native-navigation" description="Stacks and tabs, and which screens stay mounted." />
+</Cards>
+
+## Sources
+
+- [Important Defaults](https://tanstack.com/query/latest/docs/framework/react/guides/important-defaults), TanStack Query docs (`staleTime` 0, `gcTime` 5 minutes, 3 retries, structural sharing)
+- [React Native](https://tanstack.com/query/latest/docs/framework/react/react-native), TanStack Query docs (`onlineManager` with NetInfo or `expo-network`, `focusManager` with `AppState`, `subscribed` with `useIsFocused`)
+- [Invalidations from Mutations](https://tanstack.com/query/latest/docs/framework/react/guides/invalidations-from-mutations), TanStack Query docs
+- [Optimistic Updates](https://tanstack.com/query/latest/docs/framework/react/guides/optimistic-updates), TanStack Query docs
+- [Query Cancellation](https://tanstack.com/query/latest/docs/framework/react/guides/query-cancellation), TanStack Query docs (`signal`, aborting when no component uses the query)
+- [persistQueryClient](https://tanstack.com/query/latest/docs/framework/react/plugins/persistQueryClient), TanStack Query docs (`maxAge` 24 hours, `gcTime`)
+- [`@tanstack/query-core` source](https://github.com/TanStack/query/tree/main/packages/query-core/src), version 5.108.4 (no focus or online events in React Native, retry delays, request deduplication)
+- [Networking](https://reactnative.dev/docs/network), React Native docs
+- [`Libraries/Network`](https://github.com/facebook/react-native/tree/main/packages/react-native/Libraries/Network), React Native source, 0.88.1 (`fetch` from `whatwg-fetch`, `NSURLSession`, OkHttp)
+- [useIsFocused](https://reactnavigation.org/docs/use-is-focused), React Navigation docs
+- [`@tanstack/react-query` source](https://github.com/TanStack/query/tree/main/packages/react-query/src), version 5.108.4 (`subscribed`, and subscribing again counts as a mount)
