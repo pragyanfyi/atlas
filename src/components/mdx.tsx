@@ -8,12 +8,14 @@ import {
   WhatThisReplaced,
 } from "@/components/blocks";
 import { Diagram } from "@/components/diagram";
+import { RepoCard } from "@/components/repo-card";
 
 export function getMDXComponents(components?: MDXComponents) {
   return {
     ...defaultMdxComponents,
     Diagram,
     HelpsToKnow,
+    RepoCard,
     Rule,
     Step,
     Steps,
