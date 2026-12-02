@@ -2,3 +2,261 @@
 title: "Storage"
 description: "The options for storing data on the device, and why sync versus async matters."
 ---
+
+Storage on the device is anywhere your app can write data that's still there after the app is stopped. There are four kinds. A key-value store keeps small values under a name. A SQLite database keeps rows you can query. Files keep bytes at a path. The keychain on iOS and the Keystore on Android keep secrets encrypted.
+
+React Native itself ships none of them. Hermes has no `localStorage`, and React Native removed its own storage module years ago. Every option is a library that calls native code, which writes into your app's private folders on the phone. What the library is built on decides two things you'll notice: whether a read returns right away or as a promise, and what happens to the data when the app is updated, uninstalled or restored from a backup.
+
+<Rule>Choose storage by the shape of the data, putting small values in a key-value store, records you query in SQLite, large blobs in files and secrets only in the keychain or Keystore, and read synchronously only the few small values the first render needs.</Rule>
+
+<HelpsToKnow>
+
+- [Three Places for Data](/docs/data): memory, the device and a server, and why the device is the one you can count on at launch.
+- [JSI](/docs/new-architecture/jsi): how JavaScript calls native code directly and waits for the answer.
+- [Threads](/docs/foundations/threads): why work that holds the JavaScript thread delays every render behind it.
+
+</HelpsToKnow>
+
+## Why it exists
+
+A web app gets storage from the browser: `localStorage`, IndexedDB, cookies. A React Native app runs its JavaScript in an engine with no storage of its own, inside an app the operating system controls. The only way to keep data is to ask native code to write it.
+
+Each platform offers a few places to do that. iOS has files in the app's sandbox, the keychain, and `UserDefaults`. Android has files, `SharedPreferences`, SQLite, and the Keystore. Storage libraries wrap one of these and give you a JavaScript API. They differ in the shape of data they're good at, and in how their calls reach native code.
+
+## When you don't need this
+
+- **Data the server owns and the user doesn't need offline.** A search result or a profile you fetch on every visit can live in a query cache in memory. [Fetching and Caching](/docs/data/fetching-and-caching) covers that. When you do want it to survive a restart, the cache's persister writes it to one of the stores on this page.
+- **Data that can be rebuilt in a moment.** The current scroll position, or a filter the user set a second ago, is fine in memory. Losing it costs the user nothing.
+
+Everything the user would be annoyed to lose, like a setting, a draft, a downloaded file or being signed in, needs storage on the device.
+
+## How it works
+
+### Four kinds of storage
+
+<Diagram
+  name="data/storage/four-kinds"
+  alt="An orange box, your JavaScript, with arrows down to four green boxes. Key-value: MMKV, kv-store, AsyncStorage. Small values by key, for settings, flags and a saved cache. SQLite: expo-sqlite, op-sqlite. Rows you query, for notes, messages and long lists. Files: expo-file-system. Bytes at a path, for photos, downloads and large JSON. Keychain and Keystore: expo-secure-store. Small secrets, encrypted, for tokens and passwords. A blue box below says: every call goes through native code into the app's own sandbox. Nothing here is shared with other apps, and uninstalling clears it. Caption: pick by the shape of the data, small values by key, records you search, big blobs, or secrets."
+/>
+
+| | Key-value | SQLite | Files | Keychain and Keystore |
+| --- | --- | --- | --- | --- |
+| Holds | Strings, numbers and booleans under a key | Tables of rows | Any bytes at a path | Small strings, encrypted |
+| Good for | Settings, flags, a persisted query cache | Notes, messages, anything you filter or sort | Images, downloads, exports | Tokens, passwords, keys |
+| Libraries | MMKV, `expo-sqlite/kv-store`, AsyncStorage | `expo-sqlite`, op-sqlite | `expo-file-system` | `expo-secure-store` |
+| Reads | Sync or async, by library | Both, `expo-sqlite` has each | Both | Both |
+| Encrypted | No, unless you turn it on | No, unless you use SQLCipher | No | Yes |
+
+A key-value store is the simplest and the one most apps start with. It works best when each value is small and read whole. Once you find yourself storing a list as one JSON string, reading all of it to change one item and writing all of it back, the data wants to be rows in SQLite.
+
+SQLite is a full database in a single file. You can query, filter and sort it without loading the rest into memory, and change many rows in one transaction. `expo-sqlite` is included in Expo Go and is what most Expo apps use. op-sqlite is a faster alternative that calls SQLite through JSI. Drizzle ORM works on top of `expo-sqlite` if you'd rather write queries in TypeScript and get types for the results.
+
+```ts title="notes.ts"
+import * as SQLite from "expo-sqlite";
+
+const db = SQLite.openDatabaseSync("app.db");
+
+// reads only the rows the screen shows, not the whole table
+export function notesInFolder(folderId: number) {
+  return db.getAllAsync<Note>(
+    "SELECT id, title FROM notes WHERE folder_id = ? ORDER BY updated_at DESC LIMIT 50",
+    folderId,
+  );
+}
+```
+
+Files are for data that's already a file: a photo the user took, a PDF they downloaded, an export they'll share. `expo-file-system` gives you `File` and `Directory` objects in two folders that matter, `Paths.document` and `Paths.cache`. Which one you pick decides whether the file survives the phone running low on space, covered [below](#what-survives-what).
+
+The keychain and the Keystore are covered in [Secrets](#secrets).
+
+### Sync or async reads
+
+Every storage call ends in native code. What differs is whether your JavaScript waits there for the answer or gets a promise and carries on.
+
+<Diagram
+  name="data/storage/sync-vs-async-read"
+  alt="Two columns, each with a JS thread lane on top and a native lane below. Left, async read with AsyncStorage: a red box on the JS thread, render 1: default theme, with a dashed arrow labelled getItem() down to a green box, read from disk, then an arrow labelled promise resolves up to an orange box, render 2: dark theme. A red note: the first frame shows the wrong theme, then it flips. Right, sync read with MMKV or the kv-store sync API: a dashed orange box, getString() waits, with an arrow down to a green box, read from memory, then an arrow labelled value returned up to an orange box, render 1: dark theme. A blue note: the first frame is already right. The read held JS, so keep it small. Caption: an async read always renders once without the value. A sync read pays for the value up front, on the JS thread."
+/>
+
+An **async read** returns a promise. Your component renders once without the value, and again when the promise resolves. For a theme, a signed-in flag or the last open tab, that first render shows the wrong thing for a frame or two. AsyncStorage is async only.
+
+A **sync read** returns the value directly. The JavaScript thread waits while native code finds it, so the first render already has it. MMKV is sync only. `expo-sqlite` has both, and its key-value store adds `getItemSync` and `setItemSync` next to the AsyncStorage-style methods.
+
+```ts title="settings.ts"
+import { createMMKV } from "react-native-mmkv";
+
+export const settings = createMMKV();
+
+// returns right away, so the first render can use it
+export const getTheme = () => settings.getString("theme") ?? "system";
+export const setTheme = (theme: string) => settings.set("theme", theme);
+```
+
+<RepoCard owner="margelo" repo="react-native-mmkv" />
+
+A sync read is only free when it's small. Reading a 2 KB setting takes well under a millisecond. Reading and parsing a 5 MB JSON string holds the JavaScript thread for long enough to drop frames, and nothing else in your JavaScript runs until it's done. So sync reads suit the handful of values the first screen needs, and everything bigger stays async.
+
+When the value you need at launch is behind an async API, hide the wait instead of rendering the wrong thing. Keep the splash screen up until it has loaded:
+
+```tsx title="app/_layout.tsx"
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SplashScreen from "expo-splash-screen";
+
+SplashScreen.preventAutoHideAsync();
+
+export default function RootLayout() {
+  const [theme, setTheme] = useState<string | null>(null);
+
+  useEffect(() => {
+    AsyncStorage.getItem("theme").then((saved) => setTheme(saved ?? "system"));
+  }, []);
+
+  useEffect(() => {
+    if (theme) SplashScreen.hideAsync();
+  }, [theme]);
+
+  if (!theme) return null; // the splash screen is still showing
+  return <App theme={theme} />;
+}
+```
+
+<UnderTheHood>
+
+**Why MMKV can afford to be sync.** MMKV comes from Tencent, who built it for WeChat. It maps its file into memory with `mmap`, so after the store is opened, a read is a lookup in memory, not a trip to the disk. Writes go into the same mapped memory, and the operating system writes them back to the file. In version 4, the React Native library is a Nitro module: JavaScript calls its C++ through [JSI](/docs/new-architecture/jsi), with no message queue in between. The cost is memory. The whole store sits in your app's memory while it's open, which is another reason to keep it small.
+
+</UnderTheHood>
+
+## Secrets
+
+The keychain on iOS and the Keystore on Android are the system's own places for secrets. `expo-secure-store` wraps both. On iOS it stores each value as a keychain item. On Android it encrypts the value with a key from the Keystore, which the app can use but can't read out, and saves the encrypted result.
+
+```ts title="session.ts"
+import * as SecureStore from "expo-secure-store";
+
+export function saveRefreshToken(token: string) {
+  return SecureStore.setItemAsync("refreshToken", token);
+}
+
+export function loadRefreshToken() {
+  return SecureStore.getItemAsync("refreshToken");
+}
+```
+
+Everything else on this page writes plain files. MMKV, AsyncStorage and SQLite don't encrypt unless you turn it on, and they rely on the app's sandbox to keep other apps out. The sandbox doesn't protect a file from a device backup, a jailbroken or rooted phone, or a debug build someone copies the data folder out of. A token in MMKV is a token in a file.
+
+Keep secure storage for the few values that need it. It's slower than the other stores, and Expo's docs warn that some iOS versions have rejected values above roughly 2 KB. A refresh token fits. A cached user profile doesn't belong there.
+
+Secure storage can also require Face ID, Touch ID or a fingerprint to read a value, with `requireAuthentication`. The system then ties the key to the biometrics enrolled right now. When the user adds a fingerprint or resets Face ID, the key is invalidated, and reads return `null`. Only use it for values your app can get again, like a token the user can sign in for.
+
+## What survives what
+
+Storage on the device lasts until the app is uninstalled, mostly. Four things change that: an update, the phone running low on space, an uninstall, and a reinstall.
+
+<Diagram
+  name="data/storage/what-survives"
+  alt="A grid with four rows and four columns. Rows: app data (key-value, SQLite, documents), cache folder, iOS keychain, Android Keystore (SecureStore). Columns: app updated, phone low on storage, app uninstalled, installed again. App data: kept but the schema may be old (red), kept, gone, restored from backup if any (dashed). Cache folder: kept, can be deleted (red, dashed), gone, empty. iOS keychain: kept, kept, can stay behind (red, dashed), old items can be there (red, dashed). Android Keystore: kept, kept, gone, empty. A blue box below says: only the cache can vanish while the app is installed. The iOS keychain can outlive the app, and a backup can bring old app data back. Caption: plan for each column, migrate on update, refetch the cache, and clean up on a fresh install."
+/>
+
+- **An update keeps everything.** The data written by the old version is still there, in the shape the old version wrote it. If the new version expects a new column or a renamed key, it has to [migrate](#when-the-shape-of-saved-data-changes) what's there.
+- **Low storage can empty the cache folder.** iOS can delete the contents of the cache folder when the phone is very low on space, and Android can clear an app's cache too. Anything in `Paths.cache` has to be something you can download or build again. Files the user expects to keep go in `Paths.document`.
+- **An uninstall removes the app's folders.** Key-value stores, databases and files go with it. On Android, so do `expo-secure-store` values. On iOS, keychain items can stay behind and be there when the same app is installed again. Expo's docs say this isn't guaranteed, so don't rely on it either way.
+- **A reinstall can bring data back from a backup.** iOS backs up the app's documents and support folders, but not its cache. Android's Auto Backup is on by default, saves up to 25 MB of an app's files, databases and preferences to the user's Google account, and restores it when the app is installed again. Keystore keys aren't in that backup, so `expo-secure-store` tells Android to leave its entries out. To turn Auto Backup off for an app with sensitive data, set `android.allowBackup` to `false` in the Expo config.
+
+## When the shape of saved data changes
+
+Saved data outlives the code that wrote it. A user who updates from version 1 to version 3 of your app opens version 3 with a database that version 1 created. Fresh installs never hit this, which is why it's easy to miss in testing.
+
+SQLite keeps a number in each database file for this, `user_version`, which starts at 0. Read it when the database opens, run each step from that version up to the current one, and save the new number. `expo-sqlite`'s `SQLiteProvider` takes a function to run on open:
+
+```ts title="migrate.ts"
+import type { SQLiteDatabase } from "expo-sqlite";
+
+const DATABASE_VERSION = 2;
+
+export async function migrate(db: SQLiteDatabase) {
+  const row = await db.getFirstAsync<{ user_version: number }>("PRAGMA user_version");
+  let version = row?.user_version ?? 0;
+  if (version >= DATABASE_VERSION) return;
+
+  if (version === 0) {
+    await db.execAsync(`
+      PRAGMA journal_mode = 'wal';
+      CREATE TABLE notes (id INTEGER PRIMARY KEY NOT NULL, title TEXT NOT NULL);
+    `);
+    version = 1;
+  }
+  if (version === 1) {
+    await db.execAsync("ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0");
+    version = 2;
+  }
+  await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);
+}
+
+// <SQLiteProvider databaseName="app.db" onInit={migrate}>
+```
+
+Each step stays in the code for as long as some user might still be on that version. The `journal_mode = 'wal'` line is a setting Expo recommends for new databases: it lets reads go on while a write is happening.
+
+Key-value stores have no schema, so the same problem shows up as a value in an old shape. A setting that was a string and is now an object parses wrong. Either read old values defensively and rewrite them in the new shape, or store a version number next to them and convert on launch.
+
+## Common pitfalls
+
+### The app freezes for a moment when it saves
+
+Scrolling or typing stalls each time the app saves, and longer as the user's data grows. A whole list is kept as one JSON string in a sync key-value store, so each save stringifies all of it and writes it on the JavaScript thread. **Keep key-value values small, and move lists into SQLite**, where you insert or update one row and query only what the screen shows.
+
+### A token turns up in a backup or a copied data folder
+
+A security review, or a user with a rooted phone, finds the access token in plain text. It was saved in MMKV or AsyncStorage, which write unencrypted files that end up in device backups. **Keep tokens, passwords and keys in `expo-secure-store`**, and only there.
+
+### The app is still signed in after a reinstall on iOS
+
+A user deletes the app to reset it, installs it again, and finds themselves signed in, or the app half-signed-in with a token for an account whose local data is gone. The other stores were deleted with the app, but the keychain kept its items. **Clear secure storage on the first launch of a fresh install**, using a flag in ordinary storage, which an uninstall does remove:
+
+```ts title="first-launch.ts"
+// ordinary storage goes with the app, the iOS keychain may not
+if (!settings.getBoolean("hasLaunched")) {
+  await SecureStore.deleteItemAsync("refreshToken");
+  settings.set("hasLaunched", true);
+}
+```
+
+### Downloaded files go missing after a few days
+
+Offline maps, downloaded episodes or attachments the user saved are gone, and only on some phones. They were written to the cache folder, and the system cleared it when the phone ran low on space. **Save files the user chose to keep in `Paths.document`**, and keep `Paths.cache` for files you can fetch again.
+
+### The app crashes after an update, but only for existing users
+
+Fresh installs work, and QA can't reproduce it. Users who updated hit a missing column or a value in a shape the code no longer expects. **Version what you store and migrate it on open**, and test an update from the version in the store, not only a clean install.
+
+### Saved values come back null after the user changes their fingerprint
+
+A value saved with `requireAuthentication` reads as `null` after the user adds a fingerprint or sets up Face ID again. The system invalidated the key when biometrics changed. **Treat `null` as signed out and send the user through sign-in again**, and don't put anything behind biometrics that the app can't get back.
+
+<WhatThisReplaced>
+
+Under the [old architecture](/docs/history/legacy-native-modules), every call to a native module crossed [the bridge](/docs/history/the-bridge) as a message and came back later, so every storage library was async. AsyncStorage's API comes from that time, which is why it returns a promise even for a single boolean. Sync reads became practical once [JSI](/docs/new-architecture/jsi) let JavaScript call native code directly and wait for the answer. [Three Places for Data](/docs/data) tells the rest of AsyncStorage's story.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Three Places for Data" href="/docs/data" description="Memory, the device and a server, and what a phone does to each." />
+  <Card title="Offline and Sync" href="/docs/data/offline-and-sync" description="Cache-first versus local-first, and what sync engines do." />
+  <Card title="JSI" href="/docs/new-architecture/jsi" description="How JavaScript calls native code directly, and waits for it." />
+  <Card title="Expo Go and Development Builds" href="/docs/expo/expo-go-and-development-builds" description="Why a library like MMKV needs a development build." />
+</Cards>
+
+## Sources
+
+- [SQLite](https://docs.expo.dev/versions/latest/sdk/sqlite/), Expo docs (sync and async APIs, kv-store, migrations with `user_version`, WAL)
+- [SecureStore](https://docs.expo.dev/versions/latest/sdk/securestore/), Expo docs (keychain and Keystore, value size, uninstall behaviour, biometrics, Android backup)
+- [FileSystem](https://docs.expo.dev/versions/latest/sdk/filesystem/), Expo docs (`File`, `Directory`, `Paths.document`, `Paths.cache`)
+- [Async Storage](https://react-native-async-storage.github.io/latest/), community package docs (async, unencrypted; v3 per-name instances)
+- [react-native-mmkv](https://github.com/margelo/react-native-mmkv), Margelo (sync API, encryption off by default, Nitro module in v4)
+- [MMKV](https://github.com/Tencent/MMKV), Tencent (memory-mapped storage)
+- [op-sqlite](https://github.com/OP-Engineering/op-sqlite), OP Engineering
+- [Back up user data with Auto Backup](https://developer.android.com/identity/data/autobackup), Android Developers
+- [android.allowBackup](https://docs.expo.dev/versions/latest/config/app/#allowbackup), Expo app config
+- [iOS Storage Best Practices](https://developer.apple.com/videos/play/fall2017/204), Apple tech talk (what's backed up, when caches are cleared)
