@@ -2,3 +2,262 @@
 title: "Gestures"
 description: "Why gestures need to be resolved natively."
 ---
+
+A gesture is a pattern of touches that means something: a tap, a long press, a drag, a pinch, a swipe. Something has to watch the touches as they come in, decide which gesture they make and which view gets it, then follow the finger for as long as it moves.
+
+Where that work runs decides whether a view keeps up with the finger. React Native's built-in touch system sends every touch to the JavaScript thread and decides there. React Native Gesture Handler, from Software Mansion, recognizes gestures natively on the UI thread, and with Reanimated it runs your callbacks there too, so a drag doesn't wait for JavaScript.
+
+<Rule>A view keeps up with the finger only when the gesture is recognized and followed on the UI thread, so use Gesture Handler with Reanimated and move views through shared values in its callbacks, never through React state or PanResponder on each move.</Rule>
+
+<HelpsToKnow>
+
+- [Threads](/docs/foundations/threads): the JavaScript thread and the UI thread, and what blocks what.
+- [The Life of a Tap](/docs/foundations): how a single tap reaches your `onPress`.
+- [Animations](/docs/rendering-and-state/animations): shared values and worklets, which gestures use to move views.
+
+</HelpsToKnow>
+
+## Why it exists
+
+React Native's own touch system is the gesture responder system. Every touch goes to the JavaScript thread as an event, and JavaScript decides which component becomes the "responder" for it. `Pressable` is built on it, and so is `PanResponder`, the built-in API for drags.
+
+That works for taps, which are one event at the start and one at the end. A drag is different. It sends a new position many times a second, and with `PanResponder` each one has to reach the JavaScript thread, run your handler, and send the new position back. When JavaScript is busy rendering, parsing a response or running an effect, the moves queue up and the view falls behind the finger, then jumps to catch up.
+
+Deciding in JavaScript causes a second problem. Native views like scroll views, text inputs and the swipe-back edge in a native stack recognize their own gestures, and they do it on the UI thread without asking JavaScript. When a JavaScript responder and a native view both want the same touch, they negotiate across two threads, and the result can depend on timing.
+
+Gesture Handler moves recognition to the UI thread. It uses the platforms' own gesture systems, `UIGestureRecognizer` on iOS and its own recognizers built on Android's touch events, so your gestures and native ones are decided in one place, in the order the touches arrive.
+
+## When you don't need this
+
+- **Buttons and rows you tap.** `Pressable` handles taps and long presses well. A tap is two events, and waiting a frame for JavaScript doesn't show.
+- **Scrolling.** `ScrollView`, `FlatList` and other lists scroll natively with no JavaScript at all.
+- **Native navigation gestures.** Swipe back in a native stack, and dragging a native sheet down, are handled by iOS and Android.
+- **Views that follow the scroll position.** These need the scroll offset, not a gesture. [Animations](/docs/rendering-and-state/animations) covers `Animated.event` and `useScrollOffset`.
+
+Reach for Gesture Handler when a view should follow the finger: dragging, swiping a row, pinching to zoom, a custom sheet or carousel. It's also the answer when several gestures share one view and you need to decide which one wins.
+
+## How it works
+
+### Two ways a drag is handled
+
+<Diagram
+  name="rendering-and-state/gestures/where-a-drag-is-handled"
+  alt="Two columns over two lanes, the JavaScript thread on top and the UI thread below. Left, PanResponder: a green box on the UI thread, touch moves, with an arrow labelled sent to JavaScript up to an orange box, responder system picks a component, then an orange box, onPanResponderMove sets the new position, with an arrow labelled sent back down to a green box, view moves. A red note: every move waits for the JavaScript thread, so a busy thread leaves the view behind. Right, Gesture Handler with Reanimated: three green boxes on the UI thread, touch moves, pan recognizer decides, onUpdate sets a shared value, labelled view moves in the same frame. A dashed arrow labelled onDeactivate: scheduleOnRN goes up to a dashed orange box on the JavaScript thread, free for renders, only told when it ends. A blue note: every move is handled on the UI thread, so the view keeps up while JavaScript is busy. Caption: with PanResponder each move goes to JavaScript and back. Gesture Handler recognizes the gesture natively, and with Reanimated its callbacks run on the UI thread too."
+/>
+
+With Gesture Handler, you describe a gesture with a hook and attach it to a view with `GestureDetector`. The recognizing happens natively. Your callbacks run on the UI thread when Reanimated is installed, and they move the view by setting shared values:
+
+```tsx title="draggable-card.tsx"
+import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from "react-native-reanimated";
+
+function DraggableCard() {
+  const x = useSharedValue(0);
+  const y = useSharedValue(0);
+
+  // These callbacks run on the UI thread
+  const pan = usePanGesture({
+    onUpdate: (e) => {
+      x.value = e.translationX;
+      y.value = e.translationY;
+    },
+    onDeactivate: () => {
+      x.value = withSpring(0);
+      y.value = withSpring(0);
+    },
+  });
+
+  const style = useAnimatedStyle(() => ({
+    transform: [{ translateX: x.value }, { translateY: y.value }],
+  }));
+
+  return (
+    <GestureDetector gesture={pan}>
+      <Animated.View style={[styles.card, style]} />
+    </GestureDetector>
+  );
+}
+```
+
+`DraggableCard` renders once. Each move runs `onUpdate` on the UI thread, which sets `x` and `y`, the style worklet runs with the new values, and the card moves in the same frame. When the finger lifts, the spring brings the card back, also on the UI thread. JavaScript can be in the middle of a long render the whole time.
+
+### How a callback ends up on the UI thread
+
+Reanimated's Babel plugin, from `react-native-worklets`, turns the callbacks you write inside a gesture hook's config into worklets, the same way it does for `useAnimatedStyle`. Gesture Handler sees they're worklets and has Reanimated run them on the UI thread.
+
+That gives you three ways a callback can run:
+
+- **On the UI thread**, the default when Reanimated is installed. Use it for anything that moves a view.
+- **On the JavaScript thread**, when you set `runOnJS: true` in the config. Use it for gestures that only trigger app logic, like a double tap that likes a post, where you want to call your own functions and set state.
+- **On the JavaScript thread**, when Reanimated isn't installed. Recognition is still native, so gestures still compete correctly, but each update waits for JavaScript.
+
+A callback defined outside the config object, or wrapped in `useCallback`, isn't seen by the plugin. Add a `'worklet'` directive at the top of it, or it runs on the JavaScript thread.
+
+From a UI thread callback, you get back to JavaScript the same way as from any worklet, with `scheduleOnRN`:
+
+```tsx title="swipe-to-dismiss.tsx"
+import { scheduleOnRN } from "react-native-worklets";
+
+const pan = usePanGesture({
+  onUpdate: (e) => {
+    offset.value = e.translationY;
+  },
+  onDeactivate: (e) => {
+    if (e.translationY > 200) {
+      scheduleOnRN(onDismiss);
+    } else {
+      offset.value = withSpring(0);
+    }
+  },
+});
+```
+
+### A gesture's life
+
+Each gesture moves through a set of states, and each state change has a callback:
+
+| State | What happened | Callback |
+| --- | --- | --- |
+| Began | A finger touched the view, but it doesn't look like this gesture yet | `onBegin` |
+| Active | The touches match the gesture, so it's recognized | `onActivate`, then `onUpdate` on every move |
+| End | The gesture finished normally, like the finger lifting | `onDeactivate`, then `onFinalize` |
+| Failed | The touches turned out to be something else | `onFinalize` |
+| Cancelled | Another gesture or the system took the touch | `onDeactivate` if it was active, then `onFinalize` |
+
+The step from began to active is where the decision happens. A pan activates once the finger has moved far enough, and you can tune that: `activeOffsetX: [-10, 10]` activates the pan only after 10 points of horizontal movement, and `failOffsetY: [-5, 5]` makes it fail if the finger moves 5 points vertically first. A tap fails if the finger moves too far or stays down too long. Until a gesture activates, it hasn't claimed the touch, and another gesture can still win.
+
+## When gestures compete
+
+<Diagram
+  name="rendering-and-state/gestures/sharing-one-touch"
+  alt="A grey box at the top, a finger touches a view that has two gestures, with arrows down into three columns. Left, competing (the default): a green box, pan: ACTIVE, and a red box, tap: CANCELLED, with a note that the finger moved before it lifted, so the pan won. Blue note: the first to activate cancels the others. Middle, simultaneous: two green boxes, pinch: ACTIVE and rotation: ACTIVE, with a note that two fingers spread and turn. Blue note: all of them can be active at once. Right, exclusive: a grey box, double tap: FAILED, with an arrow down to a green box, single tap: ACTIVE, and a note that no second tap came, so the single tap stops waiting. Blue note: a later gesture waits for the earlier ones to fail. Caption: all of this is decided on the UI thread, before any of your callbacks run."
+/>
+
+Often more than one gesture could take the same touch: a card you can tap or drag, a photo you can pinch or rotate, a row you can tap or swipe inside a list that scrolls. By default, gestures compete: the first to activate cancels every other gesture holding the same touch.
+
+When gestures sit on the same view, you combine them with a composition hook and pass the result to one `GestureDetector`:
+
+```tsx title="photo.tsx"
+// Competing: the first to activate cancels the rest
+const tapOrDrag = useCompetingGestures(tap, pan);
+
+// Simultaneous: all of them can be active together
+const zoomAndTurn = useSimultaneousGestures(pinch, rotation);
+
+// Exclusive: each one waits for the ones before it to fail
+const doubleTap = useTapGesture({
+  numberOfTaps: 2,
+  runOnJS: true,
+  onActivate: () => toggleLike(),
+});
+const singleTap = useTapGesture({
+  runOnJS: true,
+  onActivate: () => openPhoto(),
+});
+const taps = useExclusiveGestures(doubleTap, singleTap);
+```
+
+Exclusive gestures always cost some time. The single tap can't activate until the double tap has failed, and the double tap fails only once 200 ms pass without a second tap. So a single tap fires about 200 ms after the finger lifts. That's the price of telling the two apart, and it's the same in native apps.
+
+When the gestures are on different views, like a tap on a row and a pan on the list around it, you set the relation in the gesture's config instead:
+
+- **`simultaneousWith`** lets this gesture be active together with the ones you name.
+- **`requireToFail`** makes this gesture wait until the ones you name have failed.
+- **`block`** is the reverse: the ones you name wait until this gesture has failed.
+
+Relations only work between gestures under the same `GestureHandlerRootView`.
+
+## Gestures inside scroll views
+
+A list that scrolls vertically and rows that swipe horizontally is the most common conflict. The scroll view and the row's pan both start tracking the same finger, and whichever activates first wins. A pan with no offsets activates on any movement, often before the scroll view does, so the list stops scrolling whenever a drag starts on a row.
+
+The fix is to make the pan claim only horizontal movement:
+
+```tsx title="swipeable-row.tsx"
+const swipe = usePanGesture({
+  activeOffsetX: [-10, 10], // activate after 10 points sideways
+  failOffsetY: [-5, 5], // give up after 5 points up or down
+  onUpdate: (e) => {
+    offset.value = e.translationX;
+  },
+});
+```
+
+Now a mostly vertical drag fails the pan, and the scroll view gets the touch. For a ready-made swipeable row, `react-native-gesture-handler/ReanimatedSwipeable` does this for you.
+
+When you need an explicit relation with the scroll view itself, use the `ScrollView` and `FlatList` that Gesture Handler exports instead of React Native's. They wrap the same native views, but their scroll gesture takes part in Gesture Handler's decisions, so you can pass it to `block` or `simultaneousWith`. A gesture that should run while the list scrolls, like a pull-down that dismisses a sheet when the list is at the top, needs this.
+
+## Setting it up
+
+Gesture Handler recognizes gestures only inside a `GestureHandlerRootView`, so wrap your whole app in one. With Expo Router, that's the root layout. Expo Router doesn't add it for you.
+
+```tsx title="app/_layout.tsx"
+import { Stack } from "expo-router";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+
+export default function RootLayout() {
+  return (
+    <GestureHandlerRootView>
+      <Stack />
+    </GestureHandlerRootView>
+  );
+}
+```
+
+`GestureHandlerRootView` fills the screen by default (`flex: 1`). On Android, a `Modal` opens a new native window outside it, so the modal's content needs its own `GestureHandlerRootView`.
+
+Install it with `npx expo install react-native-gesture-handler`. To run callbacks on the UI thread, you also need `react-native-reanimated` and `react-native-worklets`, which you likely already have for animations. Gesture Handler 3 needs React Native 0.82 or later, so it runs only on the New Architecture.
+
+The hooks on this page are the Gesture Handler 3 API. Version 2 built gestures with chained methods, like `Gesture.Pan().onUpdate(...)`, and `GestureDetector` still accepts those, so older code keeps working. Relations don't work between the two styles, so move gestures that interact over together.
+
+## Common pitfalls
+
+### "GestureDetector must be used as a descendant of GestureHandlerRootView"
+
+The app throws in development as soon as a screen with a gesture renders. No `GestureHandlerRootView` sits above the `GestureDetector`, so the gesture could never be recognized. **Wrap the root layout in `GestureHandlerRootView`, and wrap the content of each Android `Modal` in its own.**
+
+### A drag lags behind the finger
+
+A view follows the finger on its own, but falls behind and jumps when the screen does other work. Its callbacks run on the JavaScript thread: `onUpdate` sets React state, the gesture has `runOnJS: true`, or Reanimated isn't installed. **Install Reanimated, leave `runOnJS` off, and set shared values in `onUpdate` so each move stays on the UI thread.**
+
+### Swiping a row stops the list from scrolling
+
+Vertical drags that start on a row don't scroll the list, or only some of them do. The row's pan activates on any movement, so it wins the touch before the scroll view. **Set `activeOffsetX` so the pan needs horizontal movement, and `failOffsetY` so a vertical drag fails it and leaves the touch to the list.**
+
+### A single tap fires on every double tap
+
+Double-tapping a photo likes it, but also opens it, because the single tap fired after the first tap. Both gestures compete, and the single tap activates first. **Combine them with `useExclusiveGestures(doubleTap, singleTap)`, with the double tap first, and accept the short wait before a single tap fires.**
+
+### A gesture callback crashes the app
+
+The app crashes with "Tried to synchronously call a Remote Function" when a gesture ends. A UI thread callback called a regular JavaScript function, like a state setter or a navigation call. **Call it with `scheduleOnRN(fn)`, or set `runOnJS: true` if the gesture only triggers app logic and doesn't move anything.** [Animations](/docs/rendering-and-state/animations) explains why worklets can't call these directly.
+
+<WhatThisReplaced>
+
+In the original architecture, the gesture responder system sent every touch across [the bridge](/docs/history/the-bridge) as JSON, so a `PanResponder` drag waited for the bridge twice per move: once for the touch, once for the new position. Gesture Handler appeared in October 2016 to recognize gestures natively instead, and reached 1.0 in May 2018.
+
+Gesture Handler 2, in December 2021, replaced handler components like `PanGestureHandler` with the `Gesture.Pan()` builder and ran callbacks on the UI thread with Reanimated. Gesture Handler 3, in May 2026, replaced the builders with hooks like `usePanGesture` and needs the New Architecture. See the [Timeline](/docs/history/timeline) for when the New Architecture arrived.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Animations" href="/docs/rendering-and-state/animations" description="Shared values, worklets and moving views on the UI thread." />
+  <Card title="Threads" href="/docs/foundations/threads" description="Which threads exist, what runs on each, and what blocks what." />
+  <Card title="The Life of a Tap" href="/docs/foundations" description="How a single tap travels from the screen to your handler and back." />
+  <Card title="Lists" href="/docs/rendering-and-state/lists" description="How long lists render, and why rows mount and unmount as you scroll." />
+</Cards>
+
+## Sources
+
+- [Gesture Responder System](https://reactnative.dev/docs/gesture-responder-system) and [PanResponder](https://reactnative.dev/docs/panresponder), React Native docs
+- [React Native Gesture Handler docs](https://docs.swmansion.com/react-native-gesture-handler/): [Getting started](https://docs.swmansion.com/react-native-gesture-handler/docs/fundamentals/getting-started), [Pan gesture](https://docs.swmansion.com/react-native-gesture-handler/docs/gestures/use-pan-gesture), [Callbacks and events](https://docs.swmansion.com/react-native-gesture-handler/docs/fundamentals/callbacks-events), [Gesture states](https://docs.swmansion.com/react-native-gesture-handler/docs/under-the-hood/state), [Reanimated interactions](https://docs.swmansion.com/react-native-gesture-handler/docs/fundamentals/reanimated-interactions), [Composition](https://docs.swmansion.com/react-native-gesture-handler/docs/composition/overview) and [GestureHandlerRootView](https://docs.swmansion.com/react-native-gesture-handler/docs/core-components/root-view)
+- react-native-gesture-handler 3.5.1 source: worklet callbacks routed to Reanimated unless `runOnJS` is true, the root view error, default cancellation in the Android orchestrator, the 200 ms tap delay on both platforms, the wrapped `ScrollView` and `FlatList`, React Native 0.82 minimum
+- react-native-worklets 0.14.1 source: the Babel plugin's list of gesture hooks whose config callbacks become worklets, and the remote function error
+- expo-router 58.0.33 source: no `GestureHandlerRootView` around the app root
+- npm release dates for react-native-gesture-handler 0.0.1, 1.0.0, 2.0.0 and 3.0.0
