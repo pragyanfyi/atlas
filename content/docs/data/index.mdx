@@ -1,4 +1,135 @@
 ---
-title: "Data"
-description: "Where data lives in a mobile app, and how it moves."
+title: "Three Places for Data"
+description: "Memory, the device and a server: what each one is good for, and what a phone does to each."
 ---
+
+Data in a React Native app lives in one of three places. Memory holds what your components render from: state, stores and caches. Storage on the device holds what has to be there the next time the app opens. A server holds what's shared with other devices and other users.
+
+On a laptop, all three are usually there when you need them. On a phone, they come and go. The system stops apps in the background without warning, and the network drops in a lift or a tunnel. This section is about deciding where each piece of data belongs, and what the user sees when one of the three isn't there.
+
+<Rule>Data in an app lives in memory, on the device or on a server, and a phone can stop your app or lose the network at any moment, so keep anything the user expects to see again on the device, and treat what's in memory and what's on the server as copies that might not be there.</Rule>
+
+<HelpsToKnow>
+
+- [Threads](/docs/foundations/threads): the JavaScript thread, and why a call that waits on it delays everything behind it.
+- [JSI](/docs/new-architecture/jsi): how JavaScript can call native code directly and wait for the answer.
+- [Where State Lives](/docs/rendering-and-state/where-state-lives): component state, stores, and which one renders what.
+
+</HelpsToKnow>
+
+## Why a phone makes it matter
+
+The code that saves and loads data looks the same as on the web. What's different is what the phone does around it.
+
+- **Your app doesn't decide when it stops.** On iOS, an app that leaves the screen is suspended shortly after, and it runs no code until it comes back. On Android, an app in the background is kept around to make switching fast, but its process can be killed whenever the system needs the memory. In both cases the system can end a suspended app without running any of its code first.
+- **The network is often missing or slow.** A request that takes 100 ms on Wi-Fi can take seconds on a weak cellular signal, or never finish. The user doesn't know or care which.
+- **Users expect the app to remember.** They open it, see what they saw last time, and expect to continue. A blank screen and a spinner on every launch reads as a broken app.
+
+## Three places data can be
+
+<Diagram
+  name="data/index/three-places"
+  alt="Three boxes side by side. In memory, an orange box: component state, stores, a query cache. Read: instant, from any render. Gone when the app is stopped. On the device, a green box: key-value storage, SQLite, files, keychain. Read: fast, but through native code. Kept until the app is uninstalled. On a server, a grey box: your API, a sync backend. Read: a network request, slow or impossible. Shared with other devices and users. Arrows labelled save, load between memory and the device, and send, fetch between the device and the server. A blue box below says: your screens render from memory. The other two are copies that memory is filled from, and the phone decides when they're there. Caption: memory is fast and temporary, the device is slower and lasting, and the server is shared but only reachable when the network is."
+/>
+
+| | Memory | On the device | On a server |
+| --- | --- | --- | --- |
+| What's there | Component state, stores like Zustand, a query cache like TanStack Query | Key-value storage, SQLite, files, the keychain | Your API, or a backend that syncs with the device |
+| Reading it | Instant, from any render | Fast, but it goes through native code | A network request, which can be slow or fail |
+| Lasts until | The app is stopped | The app is uninstalled | Someone deletes it |
+| Shared with | This launch of the app | This device | Every device and user |
+
+Your components only ever render from memory. The other two places matter because of how memory gets filled: from the device when the app starts, and from the server when a request comes back. Where a piece of data comes from decides what the user sees before it arrives.
+
+## What a phone does to each
+
+<Diagram
+  name="data/index/what-a-phone-does"
+  alt="A grid with three rows, memory, device and server, and five columns: app open, signal lost, another app in front, system stops the app, opened again. Memory is there, there, kept but JavaScript paused (dashed), gone (red), and empty, filled from device (red, dashed). Device storage is there in all five columns. Server is reachable, unreachable (red), requests stop (dashed), nothing while the app is stopped, then reachable but slow. A blue box below says: nothing tells your code before the system stops the app. Only what was already on the device is there when the user comes back. Caption: memory can disappear between two launches and the server between two requests. Storage on the device is the one place that's still there both times."
+/>
+
+Follow one session:
+
+1. **The app is open.** All three places are there.
+2. **The signal drops.** Memory and the device are fine, but every request fails or hangs. Anything the screen needs from the server isn't coming.
+3. **The user switches to another app.** Your JavaScript stops running soon after. Requests in flight usually stop with it, unless they were handed to the system's own background transfer support.
+4. **The system stops the app.** It needed the memory. Your code isn't told, so anything that was only in memory, like a half-typed message or a list you fetched a minute ago, is gone.
+5. **The user opens it again.** To them it's the same app. To your code it's a fresh start: memory is empty, and the first screen can only show what's on the device until the server answers.
+
+So the device is the one place you can count on at launch. That's why the rule says to keep there anything the user expects to see again.
+
+## Which copy is the real one
+
+Once the same data is in two or three places, one of them has to be the real copy, and the others are copies of it. Which one depends on the kind of data:
+
+- **Data the server owns.** A feed, a profile, prices. The server's copy is the real one, and what's in memory is a cache of it that can go stale. A query cache tracks how old each answer is and asks again when it should. [Fetching and Caching](/docs/data/fetching-and-caching) covers why this isn't the same as app state.
+- **Data the app owns.** A theme setting, a draft, which tab was open. The device's copy is the real one, and memory is loaded from it. [Storage](/docs/data/storage) covers the options.
+- **Data both sides change.** Notes, tasks, messages written offline. Each device keeps its own copy, changes it right away, and syncs with the server later. Something has to decide what happens when two copies disagree. [Offline and Sync](/docs/data/offline-and-sync) covers the approaches, from caching responses to full local-first databases.
+
+Most apps have all three kinds. The mistakes come from treating one kind like another, like keeping server data in a store as if the app owned it, or keeping a draft only in memory.
+
+## Reading from the device, sync or async
+
+Reading from the device goes through native code, and how a library makes that call changes what your first render can show.
+
+- **An async read** returns a promise. Your component renders once with nothing, then again when the data arrives, so the screen can flash empty or show a default first. AsyncStorage works this way.
+- **A sync read** returns the value right away, through [JSI](/docs/new-architecture/jsi), so the first render can already have it. MMKV and the sync API of `expo-sqlite` work this way. The JavaScript thread waits for the read, so it suits small values, not large queries.
+
+[Storage](/docs/data/storage) covers which to use for what.
+
+## Work that happens after the app leaves the screen
+
+Some work can't wait for the user to come back: an upload that has to finish, or new data fetched so the app is up to date when it opens. Neither iOS nor Android lets an app keep running in the background as long as it wants. Each offers a few specific ways to run work later, on the system's schedule, not yours. [Background Work](/docs/data/background-work) covers what each one allows.
+
+## Where each part is covered
+
+| Page | What it covers |
+| --- | --- |
+| [Storage](/docs/data/storage) | The options for storing data on the device, and why sync versus async matters. |
+| [Fetching and Caching](/docs/data/fetching-and-caching) | Server state versus client state, and what a query cache does. |
+| [Offline and Sync](/docs/data/offline-and-sync) | Cache-first versus local-first, and what sync engines do. |
+| [Background Work](/docs/data/background-work) | What iOS and Android let you do when the app isn't open. |
+
+## Common pitfalls
+
+### Data is gone after the app restarts
+
+A setting, a draft or a logged-in state is there while you test, then gone the next morning. It was only in memory, in component state or a store, and the system stopped the app overnight. You don't see it in development because the app rarely gets stopped while you work on it. **Save anything the user expects to see again to storage on the device**, and test by force-quitting the app, not just switching away.
+
+### The first screen flashes before it shows saved data
+
+On launch, the screen shows the default theme or the logged-out state for a moment, then switches. It reads from storage asynchronously, so the first render happens before the data arrives. **Keep the splash screen up until saved data has loaded, or read small values synchronously** with a library that supports it. [Storage](/docs/data/storage) covers both.
+
+### A spinner and nothing else without a network
+
+With no signal, the app shows a spinner or an error on every screen, even ones the user looked at a minute ago. It only shows data that came back from a request it just made. **Keep the last answer on the device and show it first**, then refresh it when the network is back. [Offline and Sync](/docs/data/offline-and-sync) covers how.
+
+### An upload stops when the user leaves the app
+
+A photo upload or a long request fails when the user switches apps or locks the phone. Your JavaScript stopped running when the app went to the background, and the request stopped with it. **Hand long transfers to the system's background transfer support**, which keeps going while your app is suspended. [Background Work](/docs/data/background-work) covers what's possible.
+
+<WhatThisReplaced>
+
+React Native once shipped its own storage API, `AsyncStorage`. It was async because almost every call to native code crossed [the bridge](/docs/history/the-bridge) as a message and came back later. It was deprecated in 0.59 in 2019, when React Native moved modules out of its core, and removed in 0.71 in 2023. The community package `@react-native-async-storage/async-storage` carries it on. Sync reads from storage, like MMKV's, became practical once [JSI](/docs/new-architecture/jsi) let JavaScript call native code directly.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Where State Lives" href="/docs/rendering-and-state/where-state-lives" description="Component state, stores, and which one renders what." />
+  <Card title="JSI" href="/docs/new-architecture/jsi" description="How JavaScript calls native code directly, and waits for it." />
+  <Card title="Threads" href="/docs/foundations/threads" description="Why a call that waits on the JavaScript thread delays everything behind it." />
+  <Card title="Background Work" href="/docs/data/background-work" description="What iOS and Android let you do when the app isn't open." />
+</Cards>
+
+## Sources
+
+- [Extending your app's background execution time](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time), Apple Developer documentation
+- [Choosing background strategies for your app](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app), Apple Developer documentation
+- [Processes and app lifecycle](https://developer.android.com/guide/components/activities/process-lifecycle), Android Developers
+- [Cached apps freezer](https://source.android.com/docs/core/perf/cached-apps-freezer), Android Open Source Project
+- [React Native 0.71 changelog](https://github.com/facebook/react-native/blob/main/CHANGELOG-0.7x.md#v0710), React Native (AsyncStorage removed, deprecated since 0.59)
+- [Async Storage](https://react-native-async-storage.github.io/async-storage/), community package docs
+- [react-native-mmkv](https://github.com/mrousavy/react-native-mmkv), Marc Rousavy (sync reads through JSI)
+- [SQLite](https://docs.expo.dev/versions/latest/sdk/sqlite/), Expo docs (sync and async APIs)
