@@ -2,3 +2,219 @@
 title: "Context"
 description: "Why one changed field re-renders every consumer."
 ---
+
+Context passes a value from one component to every component below it, without threading it through props. A provider sets the value, and any component under it reads that value with `useContext` or `use`. Those components are the context's readers.
+
+When the provider's value changes, React renders every reader. It doesn't matter which part of the value a reader uses, or how many `memo` components sit between it and the provider. That makes context simple to reach for, and easy to make expensive, because all of that rendering runs on the JavaScript thread.
+
+<Rule>Every component that reads a context renders when the context's value changes, whatever part of the value it uses and even below a memo component, so keep the value the same object until something in it changes, split values that change at different times into separate contexts, and move state that changes often into a store.</Rule>
+
+<HelpsToKnow>
+
+- [What a Render Costs](/docs/rendering-and-state/render-cost): what starts a render, how far it spreads, and how to see it in DevTools.
+- [Where State Lives](/docs/rendering-and-state/where-state-lives): owning state in a component versus subscribing to a store.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Props are React's default way to pass data down, and they work well for a few levels. But some values are read almost everywhere: the colour theme, the signed-in user, the language, the safe area insets around the notch. Passing those through every component in between, called prop drilling, fills components with props they never use and only pass on.
+
+Context lets the components that need a value read it directly. Libraries use it the same way. React Navigation's navigation object and the insets from `react-native-safe-area-context` both reach your components through a context.
+
+## When you don't need this
+
+If only a component and its direct children use a value, pass it as props. Props show exactly where data comes from, and nothing else renders when they change.
+
+If a value is read in many places and changes often, like a cart, a list of messages or a form, use a store instead. A store lets each component pick the part it reads, which context can't do. [Where State Lives](/docs/rendering-and-state/where-state-lives) covers stores.
+
+## How it works
+
+### Providing and reading a value
+
+You create a context once, give it a value with a provider, and read it anywhere below.
+
+```tsx title="theme-context.tsx"
+import { createContext, useContext } from "react";
+
+export const ThemeContext = createContext<Theme>(lightTheme);
+
+// React 19 and later: the context itself is the provider
+function App() {
+  const scheme = useColorScheme();
+  return (
+    <ThemeContext value={scheme === "dark" ? darkTheme : lightTheme}>
+      <RootNavigator />
+    </ThemeContext>
+  );
+}
+
+function Title({ children }: { children: React.ReactNode }) {
+  const theme = useContext(ThemeContext);
+  return <Text style={{ color: theme.text }}>{children}</Text>;
+}
+```
+
+Rendering `<ThemeContext>` as the provider works from React 19, which came to React Native in 0.78. Older code writes `<ThemeContext.Provider>`, which still works. React says it will deprecate it in a future version.
+
+A reader gets the value from the closest provider above it. With no provider above it at all, it gets the default value passed to `createContext`. Each reader re-reads the value every time it renders.
+
+React 19 also lets you read a context with `use(ThemeContext)`. It returns the same value as `useContext`, but unlike other hooks it can be called inside an `if` or a loop. It doesn't change when the component renders.
+
+### What happens when the value changes
+
+Each time the provider renders, React compares its new value with the last one using `Object.is`. For an object, that means the same object, not one with the same contents. If they differ, React renders every component below the provider that reads the context.
+
+The components between the provider and the readers don't render just because the value changed. A provider component usually takes the rest of the app as `children`, and those elements were created above it, so React skips them. [Where State Lives](/docs/rendering-and-state/where-state-lives#passing-content-from-above) explains why. But the readers render even when a `memo` component above them was skipped, because `memo` only compares props, and context doesn't come through props.
+
+<Diagram
+  name="rendering-and-state/context/every-reader-renders"
+  alt="A component tree with a legend of solid orange boxes for components that render and dashed boxes for skipped ones. At the top, a solid AppProvider box, value equals an object with user, theme and cart, with a blue label: cart changed. Below it, a dashed Tabs box, labelled passed in as children. Under Tabs, a dashed HomeScreen, memo, and a dashed CartTab. Under HomeScreen, dashed Header and ProductList boxes. Three blue arrows go from AppProvider straight to the solid boxes at the bottom, past the dashed ones: Avatar, reads user, under Header; ThemedCard, reads theme, under ProductList; and CartBadge, reads cart, under CartTab. A red note says Avatar and ThemedCard don't use cart, but render anyway. A blue note says HomeScreen is wrapped in memo and skipped, but the readers below it still render. Caption: when a context's value changes, every component that reads it renders, wherever it is and whatever part of the value it uses. The components between the provider and the readers are skipped."
+/>
+
+The comparison is of the whole value, not the part a reader uses. A context whose value is `{ user, theme, cart }` renders a component that reads only `theme` every time the cart changes. React has no built-in way to read part of a context and render only when that part changes. That's the main difference between context and a store.
+
+<UnderTheHood title="how React finds the readers">
+
+During each render, React records which contexts a component read. When a provider's value changes, React looks below the provider for components that recorded that context, and schedules each of them to render.
+
+As React works down the tree, it can skip a component whose props didn't change, such as a `memo` component or an element passed in from above. Before it skips one, it checks whether anything inside it has a context change waiting. If so, it skips the component itself but keeps going down to the readers. That's why a `memo` component never shields its children from a context.
+
+</UnderTheHood>
+
+## Keeping a context change small
+
+Three changes keep a context from rendering more than it needs to. The first matters for every context. The other two matter when a context holds more than one thing.
+
+<Diagram
+  name="rendering-and-state/context/making-a-change-smaller"
+  alt="Three small component trees side by side, with a legend of solid orange boxes for components that render and dashed boxes for skipped ones. First, A new object every render, App renders for another reason: App, AuthProvider with value equal to a new object of user and signOut, and its two readers, Avatar, reads user, and SignOutButton, reads signOut, are all solid. A red note says a new object each time, so every reader renders. Second, Memoize the value, App renders for another reason: App and AuthProvider, value equals useMemo, are solid, and both readers are dashed. A note says same object as last time, so the readers are skipped. Third, Split the context, the theme changes: a solid AppProvider that owns user and theme and provides UserContext and ThemeContext. Below it, Avatar, reads UserContext, is dashed, and ThemedCard, reads ThemeContext, is solid. A note says only the readers of the context that changed render. Caption: a provider whose value is a new object on every render renders every reader, even when nothing in it changed. Memoizing the value stops that, and splitting the context limits a real change to its readers."
+/>
+
+### Keep the value the same object
+
+A value written inline, like `value={{ user, signOut }}`, is a new object every time the provider renders. If anything renders the provider, such as a change in its parent, every reader renders too, even though `user` didn't change.
+
+Wrap the object in `useMemo`, and any functions in it in `useCallback`, so the value only changes when its contents do.
+
+```tsx title="auth-provider.tsx"
+function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<User | null>(null);
+
+  const signOut = useCallback(() => setUser(null), []);
+  // A new object only when user changes
+  const value = useMemo(() => ({ user, signOut }), [user, signOut]);
+
+  return <AuthContext value={value}>{children}</AuthContext>;
+}
+```
+
+[React Compiler](/docs/rendering-and-state/react-compiler) does this for you: it keeps the value object and the function the same until `user` changes. It doesn't change the rest of this page, though. When the value does change, every reader still renders.
+
+### Split values that change at different times
+
+If one context holds a value that changes often and others that rarely change, every reader pays for the frequent one. Give each its own context, so a theme change renders only the components that read the theme.
+
+A good test is to ask what changes together. The signed-in user, the theme and the language each change on their own, so they're three contexts. A user's name and photo change together, so they can share one.
+
+### Split state from the functions that change it
+
+Many components only need to change a value, not read it: a sign out button, a theme switch, an add to cart button. If the functions sit in the same object as the state, those components render whenever the state changes.
+
+Put the functions in a context of their own. The setter from `useState` and the `dispatch` from `useReducer` never change, so a context that holds only them never renders its readers.
+
+```tsx title="theme-provider.tsx"
+const ThemeContext = createContext<Theme>(lightTheme);
+const SetThemeContext = createContext<(t: Theme) => void>(() => {});
+
+function ThemeProvider({ children }: { children: React.ReactNode }) {
+  const [theme, setTheme] = useState(lightTheme);
+  return (
+    <SetThemeContext value={setTheme}>
+      <ThemeContext value={theme}>{children}</ThemeContext>
+    </SetThemeContext>
+  );
+}
+
+// Never renders because of a theme change
+function ThemeSwitch() {
+  const setTheme = useContext(SetThemeContext);
+  return <Button title="Dark" onPress={() => setTheme(darkTheme)} />;
+}
+```
+
+### When to use a store instead
+
+Splitting stops working when one context would need to be split into many small pieces, or when the value changes on every keystroke or tap. At that point the state belongs in a store, where each component selects only the part it reads. [Where State Lives](/docs/rendering-and-state/where-state-lives#subscribing-to-a-store) covers how that works.
+
+Context is still a good way to hand a store to the components below it. Many stores pass the store object itself through a context. That object never changes, so the context never renders anything, and updates reach components through the store's own subscriptions.
+
+## Common pitfalls
+
+### Every reader renders when nothing in the context changed
+
+The Profiler shows every component that reads a context rendering after an unrelated update, and the reason given is that the context changed. The provider's value is written inline, so it's a new object whenever the provider renders.
+
+**Wrap the value in `useMemo` and its functions in `useCallback`, or turn on React Compiler, which does both.**
+
+### A memo component renders anyway
+
+A component is wrapped in `memo` and gets the same props, but the Profiler still shows it rendering. It reads a context, and `memo` only compares props. Context changes go past it.
+
+**Move the context read into a smaller child component that only uses the value, or split the context so the component reads only what it needs.**
+
+### A component gets the default value instead of the provider's
+
+A hook returns the value passed to `createContext`, often `null` or `undefined`, and the app crashes reading a field of it. The component isn't inside the provider. In Expo Router this happens when a provider sits in a group's layout, like `app/(tabs)/_layout.tsx`, and the component is in a screen outside that group, like a modal at `app/modal.tsx`.
+
+**Put providers the whole app needs in the root `app/_layout.tsx`. Read each context through a small hook that throws a clear error when there's no provider, so a missing provider fails right where it's missing.**
+
+```tsx title="use-auth.ts"
+const AuthContext = createContext<AuthValue | null>(null);
+
+export function useAuth() {
+  const value = useContext(AuthContext);
+  if (!value) throw new Error("useAuth must be used inside <AuthProvider>");
+  return value;
+}
+```
+
+### Typing or scrolling is slow on screens that read a context
+
+Each keystroke or scroll event lags, and the Profiler shows components all over the app rendering. A value that changes many times a second, like the text in a search box or a scroll position, was put in a context that many components read.
+
+**Keep fast-changing values out of context. Keep text in the component that edits it or in a store, and keep values that change every frame in shared values on the UI thread, as [Animations](/docs/rendering-and-state/animations) explains.**
+
+### A change to the value doesn't show up
+
+You change something in the context's value, but the readers keep showing the old data. The code changed the object or array in place, as in `items.push(item)` followed by setting the same array again. It's the same object, so `Object.is` says nothing changed and React doesn't render the readers.
+
+**Create a new object or array when the data changes, as in `setItems([...items, item])`.**
+
+<WhatThisReplaced>
+
+The context API on this page arrived in React 16.3 in March 2018. Before it, class components shared values through what's now called legacy context, using `childContextTypes`, `getChildContext` and `contextTypes`. Legacy context had a well-known flaw: if a component in between returned `false` from `shouldComponentUpdate`, the components below it never saw the new value. The new API was built so updates always reach the readers, which is why they now render past `memo`.
+
+Legacy context was deprecated in React 16.6 and removed in React 19, which came to React Native in 0.78. See the [Timeline](/docs/history/timeline) for when React versions arrived in React Native.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Where State Lives" href="/docs/rendering-and-state/where-state-lives" description="Owning state, subscribing to a store, and choosing a home." />
+  <Card title="What a Render Costs" href="/docs/rendering-and-state/render-cost" description="What starts a render, and how far it spreads." />
+  <Card title="Animations" href="/docs/rendering-and-state/animations" description="Why values that change every frame skip React." />
+  <Card title="Expo Router" href="/docs/expo/expo-router" description="Layouts, groups, and where app-wide providers go." />
+</Cards>
+
+## Sources
+
+- [createContext](https://react.dev/reference/react/createContext) and [useContext](https://react.dev/reference/react/useContext), React docs (`<SomeContext>` as a provider, default value, `Object.is`, `memo` doesn't block context, memoizing the value)
+- [use](https://react.dev/reference/react/use), React docs (reading context inside conditions and loops)
+- [React v19](https://react.dev/blog/2024/04/25/react-19), React blog (`<Context>` as a provider, `<Context.Provider>` to be deprecated)
+- [React 19 Upgrade Guide](https://react.dev/blog/2024/04/25/react-19-upgrade-guide), React blog (legacy context deprecated in 16.6 and removed in 19)
+- [React v16.3.0: New lifecycles and context API](https://legacy.reactjs.org/blog/2018/03/29/react-v-16-3.html), React blog
+- [Legacy Context](https://legacy.reactjs.org/docs/legacy-context.html), legacy React docs (updates blocked by `shouldComponentUpdate`)
+- [React Native 0.78](https://reactnative.dev/blog/2025/02/19/react-native-0.78), React Native blog (React 19)
+- babel-plugin-react-compiler 1.0.0, compiled output of a provider component (the value object kept until `user` changes)
