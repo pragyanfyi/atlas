@@ -10,7 +10,7 @@ const fetchOptions: RequestInit = {
 };
 
 const cardClass =
-  "not-prose my-6 w-fit border bg-fd-card text-fd-card-foreground no-underline";
+  "not-prose my-6 w-full border bg-fd-card text-fd-card-foreground no-underline";
 
 /**
  * A library's GitHub repo with its stars and forks, for the first time a page
