@@ -2,3 +2,257 @@
 title: "Animations"
 description: "Why animation work belongs on the UI thread."
 ---
+
+An animation changes a view a little on every frame: its position, size, opacity or colour. Something has to work out the new value for each frame and apply it to the native view, about 60 or 120 times a second, until the animation ends.
+
+Where that work runs decides whether the animation stays smooth. If it runs on the JavaScript thread, it competes with renders, effects and network responses, and any of them can make it miss frames. If it runs on the UI thread, JavaScript can be as busy as it likes and the animation keeps going.
+
+<Rule>An animation stays smooth only when every frame is worked out and applied on the UI thread, so start it once from JavaScript with Reanimated or Animated's native driver, and never move a view by setting React state on each frame.</Rule>
+
+<HelpsToKnow>
+
+- [Threads](/docs/foundations/threads): the JavaScript thread and the UI thread, and what blocks what.
+- [Two Kinds of Updates](/docs/rendering-and-state): updates that go through React and updates that skip it.
+- [Fabric](/docs/new-architecture/fabric): render, commit and mount, the steps every React update goes through.
+
+</HelpsToKnow>
+
+## Why it exists
+
+A frame lasts about 16.7 ms at 60 Hz and about 8.3 ms at 120 Hz. An animation needs a new value in every one of them. The JavaScript thread can't promise that: a render that takes 50 ms, a large JSON response being parsed, or a slow effect blocks it for several frames at once. An animation that waits for JavaScript freezes for those frames, then jumps to where it should be.
+
+Animations also tend to run exactly when JavaScript is busiest. A screen transition plays while the new screen renders. A spinner turns while data loads and the result renders. A sheet slides up while its content mounts. Running the animation on the UI thread is the only way to keep it independent of all that.
+
+## When you don't need this
+
+Many animations are already native, and you don't need to rebuild them:
+
+- **Screen transitions** in a native stack navigator, `Modal`, and native sheets are animated by iOS and Android themselves.
+- **Scrolling**, including momentum and bounce, runs on the UI thread with no JavaScript at all.
+- **Pressed states** like the opacity change in `Pressable` with a style function are a single change, not an animation, and a render per press is fine.
+
+Reach for the tools on this page when you design your own motion: a custom transition, a view that follows the scroll position, a spring after a tap, or a view that appears and disappears.
+
+## How it works
+
+### Three ways to move a view
+
+<Diagram
+  name="rendering-and-state/animations/three-ways-to-move-a-view"
+  alt="Three columns over two lanes, the JavaScript thread on top and the UI thread below. Left, setState every frame: orange render and purple commit on the JavaScript thread every frame, an arrow down to a green mount on the UI thread, and a red note: a full React update per frame, waits whenever JavaScript is busy. Middle, Animated, JS driver: orange boxes work out the next value and set the view's props on the JavaScript thread every frame, with no render, an arrow down to a green apply props box, and a red note: skips React, but still needs the JavaScript thread every frame. Right, native driver or Reanimated: a dashed orange box, start it once, then JavaScript can be busy, an arrow down to a green box on the UI thread, work out the next value and apply it, every frame, and a blue note: keeps every frame while JavaScript is busy. Caption: moving a view with state runs React every frame. Animated's JS driver skips React but still needs the JavaScript thread each frame. The native driver and Reanimated run every frame on the UI thread."
+/>
+
+**Setting state every frame.** A timer or a scroll handler calls `setState` with a new position, and the component renders, commits and mounts each time. Every frame is a full React update, so the animation gets slower as the screen grows, and stops whenever the JavaScript thread is busy. Avoid it for anything that moves.
+
+**Animated with the JavaScript driver.** React Native's built-in `Animated` API works out each frame's value in JavaScript, using `requestAnimationFrame`, and sets it straight on the native view without a render. That's much cheaper than a render, but it still needs the JavaScript thread on every frame. This is what you get with `useNativeDriver: false`.
+
+**On the UI thread.** With `useNativeDriver: true`, `Animated` sends the whole animation to native code once, before it starts. Reanimated does the same with any animation you write. From then on, the UI thread works out each frame and applies it, and JavaScript isn't involved until the animation ends.
+
+### Animated and the native driver
+
+`Animated` is built into React Native and covers simple, self-contained animations: fade in, slide, scale, a value that follows the scroll position.
+
+```tsx title="fade-in.tsx"
+const opacity = useRef(new Animated.Value(0)).current;
+
+useEffect(() => {
+  Animated.timing(opacity, {
+    toValue: 1,
+    duration: 250,
+    useNativeDriver: true,
+  }).start();
+}, [opacity]);
+
+return <Animated.View style={{ opacity }}>{children}</Animated.View>;
+```
+
+The native driver can only animate props that don't change layout: `transform`, `opacity`, colours, border radius, shadows and a few others. It can't animate `width`, `height`, `top`, `left`, margins or padding, because those need the layout step that runs during a commit. Try it and you get an error naming the prop: "Style property 'width' is not supported by native animated module".
+
+`Animated.event` connects a native event straight to an animated value, so a header can follow the scroll position without JavaScript:
+
+```tsx title="collapsing-header.tsx"
+const scrollY = useRef(new Animated.Value(0)).current;
+
+<Animated.ScrollView
+  onScroll={Animated.event(
+    [{ nativeEvent: { contentOffset: { y: scrollY } } }],
+    { useNativeDriver: true },
+  )}
+/>;
+```
+
+This works for events a native view sends directly, like `onScroll`. It doesn't work with `PanResponder`, whose touch handling runs in JavaScript. Gestures that need to stay on the UI thread use Gesture Handler instead, covered in [Gestures](/docs/rendering-and-state/gestures).
+
+### Reanimated: shared values and worklets
+
+Reanimated, from Software Mansion, runs your own animation code on the UI thread. It has two ideas:
+
+- **A worklet** is a small JavaScript function that can run on the UI thread. Reanimated's Babel plugin finds worklets, like the function you pass to `useAnimatedStyle`, and makes a copy of each one that runs in a separate JavaScript runtime on the UI thread.
+- **A shared value** is a value both threads can read and write. Setting it from JavaScript doesn't render anything. Worklets that read it run again on the UI thread when it changes.
+
+```tsx title="slide-on-press.tsx"
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from "react-native-reanimated";
+
+function Card() {
+  const offset = useSharedValue(0);
+
+  // A worklet: runs on the UI thread whenever offset changes
+  const style = useAnimatedStyle(() => ({
+    transform: [{ translateX: offset.value }],
+  }));
+
+  return (
+    <Pressable onPress={() => (offset.value = withSpring(200))}>
+      <Animated.View style={[styles.card, style]} />
+    </Pressable>
+  );
+}
+```
+
+<Diagram
+  name="rendering-and-state/animations/one-shared-value"
+  alt="Two lanes. On the JavaScript thread: an orange box, component renders once, useSharedValue(0), useAnimatedStyle(...), labelled no render while it moves. An orange box, onPress: offset.value = withSpring(200), with an arrow labelled starts the spring down into the UI thread. On the UI thread, three green boxes in a row joined by arrows: the spring works out this frame's value, the style worklet runs: translateX = offset.value, new props applied, view drawn. An arrow loops back from the last box to the first, labelled next frame, until the spring settles. A dashed arrow goes up from the last box to an orange box on the JavaScript thread, onDone() runs back in JavaScript, labelled on finish: scheduleOnRN(onDone). Caption: JavaScript sets the shared value once. From then on the UI thread works out every frame and moves the view, without a render. Only the callback at the end goes back to the JavaScript thread."
+/>
+
+`Card` renders once. The tap sets `offset.value` to a spring, and from there each frame runs on the UI thread: the spring works out the value for that frame, the style worklet runs with it, and the view moves. The component never renders again while it moves.
+
+Because worklets are ordinary JavaScript, you can animate anything you can compute: interpolate between values with `interpolate`, follow another shared value with `useDerivedValue`, chain animations with `withSequence`, or drive a view from the scroll position with `useScrollOffset`. Reanimated can also animate layout props like `width` and `height`, which the native driver can't, but `transform` and `opacity` stay cheaper because they don't need layout.
+
+<UnderTheHood title="how Reanimated applies a frame">
+
+On the New Architecture, Reanimated applies each frame's props by committing a new version of the shadow tree on the UI thread, the same tree React commits to. A change to `width` or `height` is laid out by Yoga on the UI thread before it's mounted, which is why layout props cost more than `transform`. Reanimated also adds a hook to every React commit, so a render that happens mid-animation doesn't put the old values back. When an animation settles, the component renders once with the final values so React's tree agrees with what's on screen.
+
+</UnderTheHood>
+
+### Going back to JavaScript
+
+A worklet runs in a different runtime, so it can't call your regular functions or set React state directly. To get back to JavaScript, schedule the call:
+
+```tsx title="dismiss-sheet.tsx"
+import { scheduleOnRN } from "react-native-worklets";
+
+offset.value = withTiming(SHEET_HEIGHT, {}, (finished) => {
+  if (finished) {
+    scheduleOnRN(onClose);
+  }
+});
+```
+
+`scheduleOnRN` queues `onClose` on the JavaScript thread. It replaces `runOnJS`, which still works. The reverse, `scheduleOnUI`, runs a worklet on the UI thread from JavaScript.
+
+When a worklet is created, it copies the values it uses from the surrounding scope. Plain variables and props inside a worklet are snapshots from the last render, not live references. Shared values are the exception: they're the same value on both threads.
+
+## Layout animations
+
+Some animations are about views appearing, disappearing or moving because the layout changed. Reanimated handles these with props on any `Animated` component:
+
+```tsx title="toast.tsx"
+import Animated, { FadeInDown, FadeOut, LinearTransition } from "react-native-reanimated";
+
+{toasts.map((toast) => (
+  <Animated.View
+    key={toast.id}
+    entering={FadeInDown}
+    exiting={FadeOut}
+    layout={LinearTransition}
+  >
+    <ToastBody toast={toast} />
+  </Animated.View>
+))}
+```
+
+- **`entering`** plays when the view mounts.
+- **`exiting`** plays when it unmounts. React has already removed it, but Reanimated keeps the native view on screen until the animation finishes.
+- **`layout`** animates the view from its old position and size to its new ones when a render moves it, like the toasts below a removed one sliding up.
+
+The render happens once, as usual. The animation between the old and new layout runs on the UI thread.
+
+## Animating with styles
+
+Reanimated 4 also supports animations and transitions written like CSS. A transition animates a style prop whenever React gives it a new value:
+
+```tsx title="expandable.tsx"
+<Animated.View
+  style={{
+    height: expanded ? 240 : 64,
+    transitionProperty: "height",
+    transitionDuration: 300,
+  }}
+/>
+```
+
+Here state does change, but only once, when `expanded` flips. React renders once with the new height, and Reanimated animates from the old height to the new one on the UI thread. This is the simplest way to animate between states that React already owns. Keyframe animations, through `animationName`, work the same way for looping or multi-step motion like a pulsing placeholder.
+
+## Choosing an API
+
+| What you're animating | Use |
+| --- | --- |
+| A simple fade, slide or scale, with no extra library | `Animated` with `useNativeDriver: true` |
+| A style that changes between states React owns | Reanimated CSS transitions |
+| A looping or keyframe animation | Reanimated CSS animations |
+| Views appearing, disappearing or moving after a render | Reanimated `entering`, `exiting` and `layout` |
+| Motion that follows a gesture, the scroll or another value | Reanimated shared values with `useAnimatedStyle` |
+| Anything that changes layout props every frame | Reanimated, and prefer `transform` where you can |
+
+Reanimated 4 runs only on the New Architecture, and its worklet code now lives in a separate package, `react-native-worklets`, whose Babel plugin it needs. In Expo projects, `babel-preset-expo` adds the plugin as soon as the package is installed. The two APIs can live side by side in one app.
+
+## Reduced motion
+
+iOS and Android both let users ask for less motion. Reanimated's animations follow that setting by default (`ReduceMotion.System`): with it on, an animation jumps to its end value instead of playing. `useReducedMotion` tells you whether it's on, so you can swap a big slide for a short fade instead. `AccessibilityInfo.isReduceMotionEnabled` gives the same answer for `Animated`, which doesn't follow the setting on its own. [Accessibility](/docs/native-ui/accessibility) covers the setting itself.
+
+## Common pitfalls
+
+### An animation freezes while the screen loads
+
+A fade or a spinner runs smoothly on its own, then stops for a moment when data arrives and the screen renders. It's driven from the JavaScript thread, either with `useNativeDriver: false` or by setting state, so it waits for the render. **Set `useNativeDriver: true`, or move the animation to Reanimated, so it runs on the UI thread.**
+
+### "Style property 'width' is not supported by native animated module"
+
+An `Animated` animation with `useNativeDriver: true` throws as soon as it starts. The native driver only animates props that don't need layout, and `width`, `height`, positions, margins and padding all do. **Animate `transform: [{ scaleX }]` or `translateY` instead, or use Reanimated, which can animate layout props on the UI thread.**
+
+### "Tried to synchronously call a Remote Function"
+
+The app crashes when an animation finishes or a worklet runs. A worklet called a regular JavaScript function, like a state setter or a navigation call, which only exists on the JavaScript thread. **Wrap the call in `scheduleOnRN(fn, ...args)`, or mark the function with `'worklet'` if it really should run on the UI thread.**
+
+### A worklet keeps using an old value
+
+A worklet reads a prop or a state variable, and after the component renders with a new value, the animation still behaves as if nothing changed. The worklet copied the value when it was created, and that copy is stale. **Keep values the animation reads in shared values, and update them with `sharedValue.value = newValue` when the prop changes.**
+
+### "Reading from `value` during component render"
+
+Development builds warn about this, and the component shows a value that's out of date. Reading `.value` in the component body reads it once per render, but the value changes without renders, so the screen and the number drift apart. **Read shared values inside worklets like `useAnimatedStyle`, or use `useAnimatedReaction` with `scheduleOnRN` when JavaScript really needs to know about a change.**
+
+### Animations don't play on some devices
+
+Users, or testers, report that a transition snaps into place instead of animating. The device has reduced motion turned on, and Reanimated skips the animation by default. **This is the intended behaviour. If a piece of motion is needed to understand the screen, replace it with a gentler one when `useReducedMotion()` is true, rather than forcing it with `ReduceMotion.Never`.**
+
+<WhatThisReplaced>
+
+In the original architecture, an `Animated` animation on the JavaScript driver sent every frame's values across [the bridge](/docs/history/the-bridge) to the native side, so a busy bridge meant a stuttering animation. The native driver arrived in February 2017 so simple animations could skip the bridge entirely.
+
+Reanimated 1, in 2019, let you describe animations as a graph of nodes that ran natively. Reanimated 2, in 2021, replaced the nodes with worklets, ordinary JavaScript running on the UI thread. Reanimated 3, in 2023, added support for the New Architecture. Reanimated 4, in July 2025, dropped the old architecture, added CSS animations and transitions, and moved worklets into their own package. See the [Timeline](/docs/history/timeline) for when the New Architecture arrived.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Threads" href="/docs/foundations/threads" description="Which threads exist, what runs on each, and what blocks what." />
+  <Card title="Two Kinds of Updates" href="/docs/rendering-and-state" description="Updates that go through React and updates that skip it." />
+  <Card title="Fabric" href="/docs/new-architecture/fabric" description="What happens in render, commit and mount, and which thread each runs on." />
+  <Card title="Accessibility" href="/docs/native-ui/accessibility" description="Screen readers, reduced motion and other system settings." />
+</Cards>
+
+## Sources
+
+- [Animations](https://reactnative.dev/docs/animations) and [Animated](https://reactnative.dev/docs/animated), React Native docs (`useNativeDriver`, `Animated.event`, direct events only)
+- [Using Native Driver for Animated](https://reactnative.dev/blog/2017/02/14/using-native-driver-for-animated), React Native blog, February 2017
+- react-native 0.88.1 source: the native driver allowlist (non-layout props, colours), the "not supported by native animated module" error, JavaScript-driven frames through `requestAnimationFrame` and `setNativeProps`
+- [Reanimated docs](https://docs.swmansion.com/react-native-reanimated/): [Glossary](https://docs.swmansion.com/react-native-reanimated/docs/fundamentals/glossary), [Layout animations](https://docs.swmansion.com/react-native-reanimated/docs/layout-animations/entering-exiting-animations), [CSS transitions](https://docs.swmansion.com/react-native-reanimated/docs/category/css-transitions), [Accessibility](https://docs.swmansion.com/react-native-reanimated/docs/guides/accessibility) and [Migrating from Reanimated 3.x to 4.x](https://docs.swmansion.com/react-native-reanimated/docs/guides/migration-from-3.x)
+- react-native-reanimated 4.8.0 source: shadow tree commits on the UI thread, the commit hook, settled-props render, `ReduceMotion.System` default, the "Reading from `value` during component render" warning, New Architecture only (compatibility table)
+- [React Native Worklets docs](https://docs.swmansion.com/react-native-worklets/) and react-native-worklets 0.14.1 source and babel-preset-expo (`scheduleOnRN`, `scheduleOnUI`, `runOnJS` as a wrapper, the remote function error)
+- npm release dates for react-native-reanimated 1.0.0, 2.0.0, 3.0.0 and 4.0.0
