@@ -2,3 +2,204 @@
 title: "Lists"
 description: "Virtualization and recycling, and why lists multiply every cost."
 ---
+
+A list component like `FlatList` or FlashList shows a long run of rows in a scroll view, but it only renders the rows near the screen. This is called virtualization. Rows far away exist only as data, and the list renders them when you scroll close to them.
+
+A list repeats one row component many times, so whatever one row costs, the list pays again for each row that scrolls in. A list that stutters almost always has rows that are slow to render, or rows that render again when nothing about them changed.
+
+<Rule>A list renders only the rows near the screen and renders new ones on the JavaScript thread as you scroll, so every cost in one row is paid again for each row that scrolls in, and when rows render slower than you scroll, you see blank space.</Rule>
+
+<HelpsToKnow>
+
+- [Threads](/docs/foundations/threads): the JavaScript thread and the main thread, and why scrolling keeps moving while JavaScript is busy.
+- [What a Render Costs](/docs/rendering-and-state/render-cost): what starts a render, and what `memo` does.
+
+</HelpsToKnow>
+
+## Why it exists
+
+A `ScrollView` renders all of its children at once. For a feed of 1,000 posts, that means rendering 1,000 components, laying them out and creating their native views before the screen shows anything, then keeping all of them in memory. A phone screen shows about ten of them.
+
+Virtualization cuts that work to what's near the screen. The screen shows the same thing either way, and the cost no longer grows with the length of your data.
+
+## When you don't need this
+
+A short list that doesn't grow, like a settings screen with 15 rows, is fine as a `ScrollView` with `.map()`. Everything is rendered once and scrolling never waits for JavaScript. Reach for a list component when the number of rows comes from data, or when there are more rows than fit on a few screens.
+
+## How it works
+
+### Only a window of rows is mounted
+
+`FlatList` is built on `VirtualizedList`, which keeps a window of rows mounted around the screen. By default the window is 21 screens tall (`windowSize={21}`): the screen, plus up to 10 screens' worth of rows above it and 10 below. Rows outside the window aren't rendered at all. The list puts empty space in their place so the scroll bar and scroll position stay right.
+
+The list doesn't fill the window at once. The first render shows 10 rows (`initialNumToRender`), then the list adds more in batches of up to 10 (`maxToRenderPerBatch`). When the screen gets close to the edge of what's rendered, the next batch renders right away. When it isn't close, batches wait 50 milliseconds between them (`updateCellsBatchingPeriod`) so other work can run.
+
+<Diagram
+  name="rendering-and-state/lists/the-render-window"
+  alt="Two parts. Left, What's mounted: a column of boxes from top to bottom. A dashed grey box, empty space, no rows, labelled rows far above, not rendered. Two orange row boxes labelled rendered, off screen. A blue outline labelled the screen around three orange rows. Two more orange rows labelled rendered, off screen. A dashed grey box, empty space, no rows, labelled rows far below, not rendered. Right, A fast fling, JavaScript falls behind the scroll: a UI thread lane with a green box, scrolling moves every frame, without waiting for JavaScript. Below it a JavaScript thread lane with two orange boxes, render 10 rows and render 10 more. Below the lanes a red box: the screen reaches rows that aren't rendered yet, blank until JS catches up. Caption: a list mounts only a window of rows around the screen. Scrolling runs on the UI thread and new rows render on the JavaScript thread, so when rendering can't keep up with the scroll, you see blank space."
+/>
+
+### Why fast scrolling shows blank space
+
+Scrolling is native. The scroll view moves on the UI thread every frame, without asking JavaScript. The list hears about the new scroll position, works out which rows should now be in the window, and renders them on the JavaScript thread. Those rows then go through [Fabric](/docs/new-architecture/fabric)'s commit and mount like any other update before their views appear.
+
+When you fling fast, the scroll can move past the rendered rows before JavaScript has rendered the next batch. You see empty space where rows should be until it catches up. Anything that keeps the JavaScript thread busy, like slow rows, a heavy effect or a network response being parsed, makes this worse. A bigger window gives more room before blank space shows, but costs memory and more rendering up front. A smaller one does the opposite.
+
+### How the list learns where rows are
+
+To place the empty space and know which rows are on screen, the list needs each row's size. By default it finds out after each row is mounted, from the row's layout event. Until then it uses an average of the rows it has measured, so the scroll bar can shift while you scroll and `scrollToIndex` can't jump to a row that was never rendered.
+
+If every row has the same height, `getItemLayout` tells the list each row's size and position up front:
+
+```tsx title="contact-list.tsx"
+const ROW_HEIGHT = 64;
+
+<FlatList
+  data={contacts}
+  renderItem={renderContact}
+  getItemLayout={(_, index) => ({
+    length: ROW_HEIGHT,
+    offset: ROW_HEIGHT * index,
+    index,
+  })}
+/>;
+```
+
+The list then skips measuring, and `scrollToIndex` can go straight to any row. Only use it when the height really is fixed. A wrong height puts rows in the wrong place.
+
+### When mounted rows render again
+
+Each row sits inside a cell that renders again only when its props change, the way `memo` does. Scrolling adds and removes cells but leaves the mounted ones alone, so scrolling doesn't render rows that are already there.
+
+Two things do render them again:
+
+- **The row's item changes.** If the new `data` array has a new object for that item, its row renders. Rows whose objects stayed the same don't.
+- **The list itself renders again.** `FlatList` renders again when any of its props change: a new `data` array, `extraData`, or a new `renderItem` function. When it does, it hands every mounted cell a new render function, so every mounted row renders. With a 21-screen window, that can be a couple of hundred rows for one change.
+
+The second is the common surprise. A `renderItem` written inline in a component that doesn't use [React Compiler](/docs/rendering-and-state/react-compiler) is a new function every time that component renders, so every render of the screen renders every mounted row:
+
+```tsx title="feed-screen.tsx"
+function FeedScreen({ posts }) {
+  const [query, setQuery] = useState("");
+
+  return (
+    <>
+      <SearchBox value={query} onChange={setQuery} />
+      <FlatList
+        data={posts}
+        // A new function on every keystroke, so every mounted row renders
+        renderItem={({ item }) => <PostRow post={item} />}
+      />
+    </>
+  );
+}
+```
+
+Define `renderItem` outside the component, or wrap it in `useCallback`. React Compiler caches it for you in a compiled component. Keep state that changes often, like `query` here, out of the component that renders the list if the list doesn't need it, as [Where State Lives](/docs/rendering-and-state/where-state-lives) explains.
+
+## Recycling
+
+`FlatList` unmounts a row that leaves the window and mounts a new one for each row that enters it. Every new row is built from nothing: its component runs for the first time, and Fabric creates its native views.
+
+FlashList, from Shopify, keeps the same window idea but recycles rows. When a row leaves, its component isn't unmounted. It's given the next item that needs a row and renders again with that item's props. React keeps the component, and Fabric keeps its native views and only updates the props that changed. That's much cheaper than creating them, so new rows appear faster and blank space shows up less.
+
+<Diagram
+  name="rendering-and-state/lists/unmount-or-recycle"
+  alt="Two columns with a legend of orange for a component and green for native views. Left, FlatList: unmount and mount, the row that left is thrown away. Dashed boxes Row 1 and Row 1 views, labelled scrolls off the top: unmounted. Below, solid boxes Row 31, created and Row 31 views, created, labelled scrolls in at the bottom: mounted. A blue note: every row that scrolls in is built from nothing, a new component, new state, new native views. Right, FlashList: recycle, the row that left is reused. Boxes Cell A, showing item 1 and Cell A views. A blue arrow down labelled scrolls off, gets item 31, to boxes Cell A, now item 31, renders with new props, and same views, props updated. A blue note: cheaper, no new component or views, only the props that changed. A red box: state from item 1 is still there unless you reset it. Caption: both lists keep only nearby rows. FlatList builds each new row from nothing. FlashList gives a row that scrolled away a new item, so its component and views are reused, along with any state inside it."
+/>
+
+FlashList uses the same props as `FlatList` for the basics, so switching often means changing the import. Version 2 runs only on the New Architecture and is written entirely in JavaScript. It measures each row as it's laid out and corrects positions before the frame is shown, so it doesn't need size estimates.
+
+Recycling changes three things about how you write rows:
+
+- **State stays with the component, not the item.** A `useState` inside a row keeps its value when the row gets a new item. FlashList's `useRecyclingState` takes a list of dependencies, like `useMemo`, and resets the value when they change, without an extra render.
+- **A `key` inside a row stops recycling.** A `key` that changes with the item, like `<View key={item.id}>`, tells React it's a different component, so React throws it away and creates a new one. Remove keys from rows. For a `.map()` inside a row, FlashList's `useMappingHelper` gives keys that work with recycling.
+- **Rows that look different should be in different pools.** If a chat list recycles a text message's row for an image message, almost the whole row is replaced. `getItemType` puts each kind of row in its own pool, so a row is only reused for an item of the same kind.
+
+Legend List is another JavaScript-only list with the same props as `FlatList`. It doesn't recycle by default. Its `recycleItems` prop turns recycling on, with the same rules about state.
+
+## Choosing a list
+
+| What you're showing | Use |
+| --- | --- |
+| A short, fixed set of rows | `ScrollView` with `.map()` |
+| A list from data, with simple rows | `FlatList`, built into React Native |
+| A long or busy list: a feed, a chat, a catalogue | FlashList, or another recycling list |
+| Rows grouped under headers | `SectionList`, or FlashList with header rows as their own item type |
+| A grid | `numColumns` on either list; FlashList's `masonry` for rows of different heights |
+
+## Making rows cheap
+
+Every cost below is paid once per row that scrolls in, so small savings add up:
+
+- **Make the row its own component** and keep its render light. Format dates and prices before the data reaches the list, or cache them inside the row.
+- **Keep `renderItem` and other props stable**, or let React Compiler do it, so a render of the screen doesn't render every row.
+- **Give each item a stable key.** Both lists use `keyExtractor`. Without one, `FlatList` uses `item.key`, then `item.id`, then the index. An index key ties a row to its position, so inserting at the top renders every row below it as a different item.
+- **Use fixed sizes where you can**, through `getItemLayout` on `FlatList`, and give images a fixed size so a row doesn't change height once the image loads.
+- **Keep rows shallow.** Every extra wrapping view is a native view to create or update for every row.
+- **Measure in a release build.** Development mode adds checks that make every render much slower, and lists show it more than anything else. See [Development and Release Builds](/docs/foundations/development-and-release-builds).
+
+## Common pitfalls
+
+### Blank space while scrolling fast
+
+Fast flings show empty space that fills in a moment later. Rows render slower than the scroll moves, often because each row does too much or the JavaScript thread is busy with other work.
+
+**Make each row cheaper to render first. Then switch to a recycling list like FlashList. Raising `windowSize` hides some of it at the cost of memory.**
+
+### Every visible row renders when one item changes
+
+Toggling one row's "liked" state renders every mounted row, and the profiler shows the whole list. Either `renderItem` is a new function on each render, or the update builds a new object for every item instead of only the changed one.
+
+**Keep `renderItem` stable with `useCallback` or React Compiler, and update data by replacing only the changed item, as in `posts.map((p) => (p.id === id ? { ...p, liked: true } : p))`.**
+
+### A selected row doesn't update
+
+In `FlatList`, a row reads `selectedId` from the screen's state inside `renderItem`. Tapping a row changes the state but the row doesn't show it. Neither `data` nor `renderItem` changed, so the list doesn't render again.
+
+**Pass the value through `extraData={selectedId}` so the list renders again when it changes, or pass it into the row through the item.**
+
+### A row shows state from another item
+
+In FlashList, expanding a post and scrolling away shows a different post already expanded. The row was recycled, and its `useState` kept the value from the earlier item.
+
+**Use `useRecyclingState(initial, [item.id])` in FlashList rows, or keep the state outside the row, keyed by item id.**
+
+### A row shows the previous image for a moment
+
+In a recycling list, a row briefly shows the image from the item it showed before, then switches. The native image view is reused and keeps the old picture until the new one loads.
+
+**With `expo-image`, set `recyclingKey={item.id}` so the image is cleared when the item changes.**
+
+### "VirtualizedLists should never be nested" warning
+
+Development builds log "VirtualizedLists should never be nested inside plain ScrollViews with the same orientation". The list sits inside a `ScrollView` that scrolls the same way, so the `ScrollView` gives it all the height it wants and the list renders every row, with no virtualization at all.
+
+**Remove the outer `ScrollView` and put the content around the list into `ListHeaderComponent` and `ListFooterComponent`.**
+
+<WhatThisReplaced>
+
+React Native's first list was `ListView`. It rendered rows in batches as you scrolled down but kept every row it had rendered, so long lists used more and more memory. `FlatList` and `VirtualizedList` arrived in 0.43 in April 2017, and `ListView` was removed in 0.60 in 2019.
+
+Shopify released FlashList in 2022, building on the recycling idea of an earlier library, RecyclerListView. FlashList 2.0, rewritten in JavaScript for the New Architecture, came out in July 2025. See the [Timeline](/docs/history/timeline) for when the New Architecture arrived.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Threads" href="/docs/foundations/threads" description="Which threads exist, what runs on each, and what blocks what." />
+  <Card title="What a Render Costs" href="/docs/rendering-and-state/render-cost" description="What starts a render, and how far it spreads." />
+  <Card title="React Compiler" href="/docs/rendering-and-state/react-compiler" description="What it fixes, and what it can't." />
+  <Card title="Measuring Performance" href="/docs/shipping/measuring-performance" description="What to measure, and which tools to use." />
+</Cards>
+
+## Sources
+
+- [FlatList](https://reactnative.dev/docs/flatlist), [VirtualizedList](https://reactnative.dev/docs/virtualizedlist) and [Optimizing FlatList Configuration](https://reactnative.dev/docs/optimizing-flatlist-configuration), React Native docs
+- @react-native/virtualized-lists 0.88.1 and react-native 0.88.1 source: defaults (`windowSize` 21, `initialNumToRender` 10, `maxToRenderPerBatch` 10, 50 ms batching period), high-priority batches near the edge of the window, cells as `PureComponent`, `FlatList` passing a new render function to every cell when it renders, default key order (`key`, `id`, index), the nesting warning
+- [FlashList docs](https://shopify.github.io/flash-list/docs/): [Recycling](https://shopify.github.io/flash-list/docs/recycling), [Performance](https://shopify.github.io/flash-list/docs/fundamentals/performance) and [What's new in v2](https://shopify.github.io/flash-list/docs/v2-changes) (New Architecture only, no size estimates, `useRecyclingState`, keys in rows, `useMappingHelper`, `getItemType`)
+- @shopify/flash-list 2.3.3 source: rows measured in a layout effect, separate recycling pools per item type, rows memoized on `item`, `renderItem` and `extraData`
+- [Legend List](https://github.com/LegendApp/legend-list), @legendapp/list 3.9.2 README (`recycleItems` off by default)
+- [expo-image](https://docs.expo.dev/versions/latest/sdk/image/), Expo docs, and expo-image 58.0.19 types (`recyclingKey`)
+- react-native 0.42.3, 0.43.0, 0.59.10 and 0.60.0 packages (`FlatList` first in 0.43, `ListView` gone in 0.60); npm release dates for react-native and @shopify/flash-list
