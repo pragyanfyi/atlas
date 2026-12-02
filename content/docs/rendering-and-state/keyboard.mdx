@@ -2,3 +2,258 @@
 title: "Keyboard"
 description: "How to follow the keyboard without React renders."
 ---
+
+The software keyboard is a native view that iOS and Android slide up over the bottom of your app when a text input gets focus. It covers close to half the screen, and anything that was there, like the input itself, a send button or the end of a form, ends up under it unless your app moves it.
+
+Moving it out of the way is easy. Moving it in step with the keyboard is the hard part. The keyboard runs its own animation on the UI thread, and a view that should follow it has to move on the same frames. React Native's built-in tools set React state from a keyboard event, so the view moves once JavaScript has rendered. React Native Keyboard Controller, by Kiryl Ziusko, reads the keyboard's height natively on every frame and hands it to Reanimated on the UI thread.
+
+<Rule>A view moves with the keyboard only when its position is set on the UI thread for every frame of the keyboard's own animation, so follow the keyboard with Keyboard Controller's components and shared values, never with React state set from keyboard events.</Rule>
+
+<HelpsToKnow>
+
+- [Threads](/docs/foundations/threads): the JavaScript thread and the UI thread, and what blocks what.
+- [Two Kinds of Updates](/docs/rendering-and-state): which changes go through React and which should skip it.
+- [Animations](/docs/rendering-and-state/animations): shared values and worklets, which Keyboard Controller uses to move views.
+
+</HelpsToKnow>
+
+## Why it exists
+
+React Native gives you two tools for the keyboard. The `Keyboard` module sends events when the keyboard shows and hides, with its final size. `KeyboardAvoidingView` listens to those events and adds padding, or changes its height, so its content sits above the keyboard.
+
+Both work through React state. When the keyboard starts to open, the event goes to the JavaScript thread, `KeyboardAvoidingView` calls `setState` with the keyboard's final height, and React renders and commits the new layout. What happens next depends on the platform:
+
+- **On iOS**, the event arrives as the keyboard starts to move, so `KeyboardAvoidingView` sets up one layout animation with the keyboard's duration and easing. When JavaScript is free, the view and the keyboard move together. When JavaScript is busy, the view starts late and trails behind.
+- **On Android**, only the "did" events exist: `keyboardDidShow` and `keyboardDidHide`. The view moves after the keyboard has finished opening, in one jump.
+
+Neither one follows the keyboard between start and end. When the user drags the keyboard down with a finger, the view stays where it was until the drag ends.
+
+Android adds one more change. An app that targets Android 15 (API 35) or later is drawn edge to edge, under the status bar and the navigation bar, and on Android 16 it can't opt out. In an edge-to-edge window, the system no longer shrinks your app to make room for the keyboard. Your app gets the keyboard's size as an inset and has to move things itself, the same as on iOS.
+
+Keyboard Controller moves this work to the UI thread on both platforms. It watches the keyboard natively, sends its height to Reanimated on every frame of the animation, and comes with components that use those values to move views, keep the focused input visible and follow drags.
+
+<RepoCard owner="kirillzyusko" repo="react-native-keyboard-controller" />
+
+## When you don't need this
+
+- **Screens without text input.** No input, no keyboard.
+- **Inputs near the top of the screen.** A search bar under the header stays visible when the keyboard opens, so nothing has to move.
+
+Reach for Keyboard Controller when an input or button sits in the bottom half of the screen: a chat composer, a login form, a comment box, a long settings form.
+
+## How it works
+
+### Two ways to follow the keyboard
+
+<Diagram
+  name="rendering-and-state/keyboard/following-the-keyboard"
+  alt="Two columns over two lanes, the JavaScript thread on top and the UI thread below. Left, React Native's KeyboardAvoidingView: a green box on the UI thread, keyboard starts to move, with an arrow labelled sent to JavaScript up to an orange box, keyboard event: setState(final height), then an orange box, render and commit, with an arrow labelled sent back down to a green box, view jumps or animates to the end. A small note: iOS, one layout animation. Android, after it opened. A red note: the view moves once JavaScript has rendered, and never follows the keyboard frame by frame. Right, Keyboard Controller with Reanimated: three green boxes on the UI thread, keyboard moves one frame, native observer reads its height, onMove sets a shared value, labelled view moves in the same frame. A dashed arrow labelled onStart, onEnd goes up to a dashed orange box on the JavaScript thread, free for renders, told when it starts and ends. A blue note: every frame of the keyboard is followed on the UI thread, even while JavaScript is busy. Caption: KeyboardAvoidingView sets React state from a keyboard event. Keyboard Controller reads the keyboard's height natively on every frame and hands it to a worklet on the UI thread."
+/>
+
+Keyboard Controller keeps the keyboard's height in shared values. The simplest way to use them is `useReanimatedKeyboardAnimation`, which gives you `height` and `progress`. `height` goes from 0 to minus the keyboard's height as it opens, so you can use it as a `translateY` directly:
+
+```tsx title="composer.tsx"
+import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
+import Animated, { useAnimatedStyle } from "react-native-reanimated";
+
+function Composer() {
+  // 0 when closed, minus the keyboard's height when open
+  const { height } = useReanimatedKeyboardAnimation();
+
+  const style = useAnimatedStyle(() => ({
+    transform: [{ translateY: height.value }],
+  }));
+
+  return (
+    <Animated.View style={[styles.composer, style]}>
+      <TextInput placeholder="Message" />
+    </Animated.View>
+  );
+}
+```
+
+`Composer` renders once. On every frame of the keyboard's animation, the native side writes the new height, the style worklet runs on the UI thread, and the composer moves in the same frame as the keyboard. JavaScript is only told when the movement starts and ends.
+
+### Your own handler
+
+When you need more than a translation, `useKeyboardHandler` runs your worklets at each step of the keyboard's movement:
+
+| Callback | When it runs |
+| --- | --- |
+| `onStart` | Once, as the keyboard starts to move, with the height it will end at |
+| `onMove` | On every frame of the animation, with the current height |
+| `onInteractive` | On every frame while the user drags the keyboard with a finger |
+| `onEnd` | Once, when the keyboard has stopped |
+
+A common use is a spacer at the bottom of a screen that grows with the keyboard and pushes the content above it up:
+
+```tsx title="keyboard-spacer.tsx"
+import { useKeyboardHandler } from "react-native-keyboard-controller";
+import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
+
+function KeyboardSpacer() {
+  const height = useSharedValue(0);
+
+  useKeyboardHandler(
+    {
+      onMove: (e) => {
+        "worklet";
+        height.value = e.height;
+      },
+      onEnd: (e) => {
+        "worklet";
+        height.value = e.height;
+      },
+    },
+    [],
+  );
+
+  const style = useAnimatedStyle(() => ({ height: height.value }));
+  return <Animated.View style={style} />;
+}
+```
+
+Write the `'worklet'` directive at the top of each callback, so the callbacks run on the UI thread. Changing a height lays out the views around it again on every frame, which costs more than a `translateY`. That's fine for a small screen, but on a screen with a lot of content, prefer a transform.
+
+<UnderTheHood>
+
+**Where each frame comes from.** Neither platform simply hands apps the keyboard's position on every frame, so Keyboard Controller finds it in a different way on each.
+
+On iOS, when the "will show" notification arrives, it starts a display link, a callback that runs once per screen refresh. On each refresh it reads where the keyboard's view currently is on screen. It also reads the spring animation iOS uses for the keyboard and works out where the keyboard will be on the next frame, so your view doesn't trail one frame behind.
+
+On Android, it registers a window insets animation callback, which Android calls with the keyboard's current inset on every frame of the animation. This needs the window's soft input mode to be `adjustResize`, and Keyboard Controller's hooks set it for you while they're mounted. When the open keyboard changes size, like switching to the emoji keyboard, newer Android versions don't run that callback, so Keyboard Controller watches the insets and sends the start, move and end events itself.
+
+On both platforms, the values go out as events from a native view inside `KeyboardProvider`, and Reanimated catches them on the UI thread, so they never wait for JavaScript.
+
+</UnderTheHood>
+
+## Choosing a component
+
+Most screens don't need a hook. Keyboard Controller's components cover the common layouts:
+
+| You have | Use | What it does |
+| --- | --- | --- |
+| A screen that should shrink above the keyboard | `KeyboardAvoidingView` | Same props as React Native's, but it moves on the UI thread and works the same on both platforms |
+| A bar at the bottom, like a chat composer | `KeyboardStickyView` | Moves its children up with the keyboard using a transform, without resizing anything |
+| A form with several inputs | `KeyboardAwareScrollView` | Scrolls the focused input above the keyboard, and follows the cursor as the user types |
+| Inputs the user steps through | `KeyboardToolbar` | A bar above the keyboard with previous, next and done buttons |
+| A chat with messages that should move up | `KeyboardChatScrollView` | Lifts the message list with the keyboard, including inverted lists |
+
+`KeyboardAvoidingView` is the easiest way to move an existing screen over. Change the import, keep the props, and use the same `behavior` on both platforms:
+
+```tsx title="sign-in.tsx"
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+
+<KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+  <SignInForm />
+</KeyboardAvoidingView>;
+```
+
+Each component reads the same shared values, so you can use several on one screen.
+
+## Keeping the focused input visible
+
+<Diagram
+  name="rendering-and-state/keyboard/keeping-the-input-visible"
+  alt="Three phone outlines side by side. Left, keyboard closed: four green input boxes and a blue focused input near the bottom, labelled the field sits near the bottom. Middle, keyboard opens: a grey keyboard box covers the bottom part of the phone, and the focused input is drawn as a red dashed box under the keyboard, labelled it ends up under the keyboard. Right, KeyboardAwareScrollView: the content has scrolled up, so the focused input sits just above the grey keyboard with a small gap labelled bottomOffset, and a blue arrow pointing up beside the phone, labelled scrolled by just enough. A blue note: the scroll view measures the focused input and scrolls it above the keyboard on the UI thread, while the keyboard moves. Caption: without it, nothing scrolls, and the user types into a field they can't see."
+/>
+
+In a long form, moving the whole screen up isn't enough. The focused input can be anywhere in the scroll view, and only that input has to end up above the keyboard. React Native's `ScrollView` doesn't do this on its own.
+
+`KeyboardAwareScrollView` tracks which input has focus and where it is. As the keyboard moves, it works out how far the input's bottom edge would end up under the keyboard and scrolls by that much, plus `bottomOffset`, on the UI thread:
+
+```tsx title="profile-form.tsx"
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+
+<KeyboardAwareScrollView bottomOffset={24} keyboardShouldPersistTaps="handled">
+  <TextInput placeholder="Name" />
+  <TextInput placeholder="Email" />
+  <TextInput placeholder="Bio" multiline />
+  <SaveButton />
+</KeyboardAwareScrollView>;
+```
+
+It also scrolls when focus moves to another input while the keyboard stays open, and when the cursor in a multiline input moves down behind the keyboard as the user types.
+
+## Dismissing the keyboard
+
+The keyboard closes when the focused input loses focus. You can close it yourself with `Keyboard.dismiss()` from React Native, or `KeyboardController.dismiss()`, which also lets you keep the input focused.
+
+A tap on a scroll view closes the keyboard too, and `keyboardShouldPersistTaps` controls how:
+
+- **`"never"`**, the default: any tap while the keyboard is open only closes it. A tap on a button doesn't reach the button.
+- **`"handled"`**: a tap on something that handles it, like a button or another input, goes through and the keyboard stays open. A tap on empty space closes it. This is what most forms want.
+- **`"always"`**: taps never close the keyboard.
+
+To let the user drag the keyboard down with a finger, set `keyboardDismissMode="interactive"` on a scroll view. iOS supports this natively. Keyboard Controller reports the drag through `onInteractive`, so views that follow the keyboard follow the drag too. On Android, wrap the scroll view in Keyboard Controller's `KeyboardGestureArea` with `interpolator="ios"` to get the same behavior.
+
+## Setting it up
+
+Install it with `npx expo install react-native-keyboard-controller`, which picks the version that matches your Expo SDK. It needs `react-native-reanimated`, which you likely already have for animations.
+
+Then wrap your app in `KeyboardProvider`. With Expo Router, that's the root layout:
+
+```tsx title="app/_layout.tsx"
+import { Stack } from "expo-router";
+import { KeyboardProvider } from "react-native-keyboard-controller";
+
+export default function RootLayout() {
+  return (
+    <KeyboardProvider>
+      <Stack />
+    </KeyboardProvider>
+  );
+}
+```
+
+Keyboard Controller has native code and isn't part of Expo Go, so after installing it you need a new development build.
+
+## Common pitfalls
+
+### The screen jumps after the keyboard has opened on Android
+
+On iOS the content moves with the keyboard, but on Android it stays still while the keyboard opens, then jumps into place. React Native's `KeyboardAvoidingView` only gets `keyboardDidShow` on Android, which arrives after the animation has finished. **Import `KeyboardAvoidingView` from `react-native-keyboard-controller` instead, which follows the keyboard on every frame on both platforms.**
+
+### The keyboard covers inputs on Android 15 and later
+
+A screen that used to shrink above the keyboard on Android now leaves the input underneath it. The app is drawn edge to edge, so the system no longer resizes the window for the keyboard. **Move the screen yourself with `KeyboardAvoidingView` or `KeyboardAwareScrollView` from Keyboard Controller, the same as on iOS.**
+
+### A tap on a button only closes the keyboard
+
+With the keyboard open, the user taps Save and nothing happens except the keyboard closing. The button is inside a scroll view with the default `keyboardShouldPersistTaps="never"`, so the first tap goes to closing the keyboard. **Set `keyboardShouldPersistTaps="handled"` on the scroll view, and on any scroll view around it.**
+
+### Nothing follows the keyboard
+
+Views using Keyboard Controller's hooks or components don't move, and the console warns "Couldn't find real values for `KeyboardContext`". No `KeyboardProvider` sits above them, so they read default values that never change. **Wrap the root layout in `KeyboardProvider`.**
+
+### The whole screen renders when the keyboard opens
+
+Opening or closing the keyboard renders a large screen, and the keyboard stutters as it moves. The keyboard's height is kept in React state, set from a `Keyboard` listener near the top of the screen, so every component below it renders. **Move views with shared values from Keyboard Controller instead. If a component really needs to render, like a tab bar that hides, read `useKeyboardState` with a selector in that component only.**
+
+<WhatThisReplaced>
+
+In the original architecture, keyboard events crossed [the bridge](/docs/history/the-bridge) as JSON, and `KeyboardAvoidingView` worked the same way it does today: one state update from one event. Apps on Android leaned on the system shrinking the window for the keyboard, which edge-to-edge apps can no longer rely on.
+
+Keyboard Controller reached 1.0 in June 2022, and Expo's keyboard guide now recommends it for anything beyond a simple screen. See the [Timeline](/docs/history/timeline) for when the New Architecture arrived.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Animations" href="/docs/rendering-and-state/animations" description="Shared values, worklets and moving views on the UI thread." />
+  <Card title="Gestures" href="/docs/rendering-and-state/gestures" description="Why gestures need to be resolved natively." />
+  <Card title="Two Kinds of Updates" href="/docs/rendering-and-state" description="Which changes go through React, and which should skip it." />
+  <Card title="Threads" href="/docs/foundations/threads" description="Which threads exist, what runs on each, and what blocks what." />
+</Cards>
+
+## Sources
+
+- [Keyboard](https://reactnative.dev/docs/keyboard), [KeyboardAvoidingView](https://reactnative.dev/docs/keyboardavoidingview) and [ScrollView](https://reactnative.dev/docs/scrollview), React Native docs
+- [React Native Keyboard Controller docs](https://kirillzyusko.github.io/react-native-keyboard-controller/): [Installation](https://kirillzyusko.github.io/react-native-keyboard-controller/docs/installation), [useKeyboardHandler](https://kirillzyusko.github.io/react-native-keyboard-controller/docs/api/hooks/keyboard/use-keyboard-handler), [KeyboardAwareScrollView](https://kirillzyusko.github.io/react-native-keyboard-controller/docs/api/components/keyboard-aware-scroll-view) and [KeyboardGestureArea](https://kirillzyusko.github.io/react-native-keyboard-controller/docs/api/views/keyboard-gesture-area)
+- [Keyboard handling](https://docs.expo.dev/guides/keyboard-handling/), Expo docs: edge-to-edge Android apps no longer resize for the keyboard
+- [Display content edge-to-edge in views](https://developer.android.com/develop/ui/views/layout/edge-to-edge) and [Control and animate the software keyboard](https://developer.android.com/develop/ui/views/layout/sw-keyboard), Android Developers
+- react-native 0.88.1 source: `KeyboardAvoidingView` listening to `keyboardWillShow` on iOS and `keyboardDidShow` on Android, its one `LayoutAnimation`, the Android-only "did" events, edge-to-edge enforced for apps targeting API 35, always on Android 16, and the `keyboardShouldPersistTaps` default
+- react-native-keyboard-controller 1.24.0 source: the iOS display link and spring prediction, the Android insets animation callback and the events it sends itself when the keyboard changes size, `height` going negative, the resize mode set by the hooks, the `KeyboardProvider` warning, and `useKeyboardState` rendering only on show and hide
+- expo 58.1.1 `bundledNativeModules.json`: react-native-keyboard-controller 1.22.7 for SDK 58
+- npm release date for react-native-keyboard-controller 1.0.0
