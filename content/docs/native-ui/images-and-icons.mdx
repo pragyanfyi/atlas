@@ -2,3 +2,197 @@
 title: "Images and Icons"
 description: "Decoding, caching and system icons."
 ---
+
+An image in a React Native app starts as a compressed file, such as a JPEG, PNG or WebP, either bundled with the app or downloaded from a server. To draw it, the platform decodes the file into a bitmap: an uncompressed grid of pixels, four bytes for each one. An image library does the downloading, decoding and caching for you, off the main thread.
+
+Icons are small images that stand for an action or a thing. System icons are the sets each platform designs for its own apps: SF Symbols on iOS, and Material Symbols, Google's set, on Android. Expo's `expo-symbols` package draws the right one on each platform.
+
+<Rule>Decode every image at the size it's shown, let one image library download and cache it, and draw standard icons from each platform's own symbol set.</Rule>
+
+<HelpsToKnow>
+
+- [Threads](/docs/foundations/threads): why decoding runs on a background thread, away from touches and scrolling.
+- [Host Components](/docs/foundations/host-components): how `<Image>` becomes a UIKit or Android image view.
+- [What Native Means](/docs/native-ui): using the platform's own version of a control, here its icons.
+- [Platform Differences](/docs/native-ui/platform-differences): which differences to keep, such as the icons each platform uses.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Images are where most of an app's memory goes, and the file size hides it. A photo from a phone camera is around 4,032 × 3,024 pixels. As a JPEG it might be 2 MB, but decoded at full size it takes about 49 MB of memory, whatever the file size was. Show a few of those in a feed and the system ends the app: iOS stops it at once, and Android throws an out-of-memory error. In a 100 × 100 point thumbnail on a 3x screen, the same photo only needs 300 × 300 pixels, about 0.36 MB.
+
+Downloading is the other cost. A list that fetches every image again each time it scrolls into view wastes the user's data and shows empty boxes while it waits. Image libraries keep the file on disk and the decoded bitmap in memory so the second view of an image costs almost nothing.
+
+Icons have a different problem. Users learn their platform's icons from the apps that come with it. Share is a box with an arrow on iOS, and three joined dots on Android. Drawing each platform's own icon for an action it already has keeps your app readable to both.
+
+## When you don't need this
+
+- **A few small images that ship with the app.** Logos, illustrations and empty-state pictures, bundled with `require()`, work well with React Native's own `<Image>`. There's nothing to download and little to decode.
+- **Icons that are part of your own design.** A brand icon set that looks the same on both platforms by design belongs in an SVG or an icon font, not in a system set.
+
+## How it works
+
+Every image goes through the same steps between a file and the screen. The library skips the ones it can.
+
+<Diagram
+  name="native-ui/images-and-icons/from-file-to-pixels"
+  alt="A row of five boxes joined by arrows. A grey box, photo.jpg on a server, 2 MB, labelled download. Then green boxes: disk cache, the file, kept across launches, skipped when the file is on disk; decode, on a background thread, the slow, costly step; memory cache, the decoded bitmap, skipped when the bitmap is in memory; image view on screen. Below, for a 4032 by 3024 photo shown in a 100 by 100 point thumbnail on a 3x screen, a red box: decoded at full size, 4032 by 3024 pixels by 4 bytes, about 49 MB, every decoded pixel takes 4 bytes however small the file was. Next to it a green box: decoded at the view's size, 300 by 300 pixels by 4 bytes, about 0.36 MB, keeping only the pixels the screen can show. A blue box says: the file size is what you download, the pixel count is what you keep in memory; decode each image at the size it's shown, not the size it was taken. Caption: grey is outside the app, green is native code, red is the cost to avoid."
+/>
+
+1. **Load.** A bundled image comes from the app itself. A remote image is downloaded, or read from the disk cache if it was downloaded before.
+2. **Decode.** The compressed file becomes a bitmap, on a background thread. This is the slow, memory-hungry step. A good library decodes straight to the size of the view, so a huge photo never sits in memory at full size.
+3. **Cache.** The decoded bitmap can be kept in a memory cache, so showing the image again skips both loading and decoding. The system can empty this cache whenever memory runs low.
+4. **Draw.** The native image view shows the bitmap, scaled to fit with `contentFit` in `expo-image` or `resizeMode` in React Native's `<Image>`.
+
+A **bundled image** is part of your JavaScript bundle's assets. `require("./icon.png")` makes Metro include the file, along with any `icon@2x.png` and `icon@3x.png` next to it. At run time React Native picks the smallest version at or above the screen's pixel density, so a 3x iPhone gets the `@3x` file and a 2x screen gets the `@2x` one. In a release build the files ship inside the app, and an [over-the-air update](/docs/expo/expo-update) can bring new ones.
+
+## Which image component
+
+React Native's own `<Image>` and Expo's `expo-image` both draw a native image view, but they load, decode and cache differently. `expo-image` is the one new Expo projects start with.
+
+| | `<Image>` from `react-native` | `expo-image` |
+| --- | --- | --- |
+| Built on | React Native's own loader on iOS, Fresco on Android | SDWebImage on iOS, Glide on Android |
+| Disk cache | iOS follows the server's HTTP cache headers; Fresco keeps its own on Android | Its own on both platforms, keyed by URL or by your `cacheKey` |
+| Memory cache | iOS keeps decoded images under 2 MB, up to 20 MB in all | Off by default, on with `cachePolicy="memory-disk"` |
+| Decoding to the view's size | iOS when the image is bigger than the view; Android through `resizeMethod`, `auto` by default | Android while decoding; iOS after a full-size decode, or while decoding with `enforceEarlyResizing` |
+| While loading | Nothing, or a `defaultSource` | A `placeholder`, including a blurhash or thumbhash, and a fade with `transition` |
+| Recycling lists | No way to clear the old picture | `recyclingKey`, see [Lists](/docs/rendering-and-state/lists) |
+
+Use `expo-image` for anything downloaded, and for any list of images. React Native's `<Image>` is fine for a handful of bundled pictures.
+
+## Caching
+
+`expo-image` keeps two caches: the disk cache holds the downloaded files and survives restarts, and the memory cache holds decoded bitmaps for as long as the system lets it. `cachePolicy` decides which ones an image uses.
+
+| `cachePolicy` | Disk | Memory | Use it for |
+| --- | --- | --- | --- |
+| `disk` (default) | Yes | No | Most images. Showing one again reads and decodes the file again. |
+| `memory-disk` | Yes | Yes | Images shown over and over: avatars, a gallery the user goes back to |
+| `memory` | No | Yes | Large images drawn many times in one session that you don't want on disk |
+| `none` | No | No | Images that must always be fetched fresh |
+
+Each cached image is stored under a key, the URL by default. When a URL changes on every request but the picture doesn't, as with signed URLs that carry an expiry token, pass a `cacheKey` that stays the same.
+
+```tsx title="An avatar: kept in memory, with a placeholder while it loads"
+import { Image } from "expo-image";
+
+export function Avatar({ user }: { user: User }) {
+  return (
+    <Image
+      source={{ uri: user.avatarUrl, cacheKey: `avatar-${user.id}` }}
+      placeholder={{ thumbhash: user.avatarThumbhash }}
+      cachePolicy="memory-disk"
+      transition={150}
+      alt={user.name}
+      style={{ width: 40, height: 40, borderRadius: 20 }}
+    />
+  );
+}
+```
+
+A blurhash or thumbhash is a short string, made on your server or with `Image.generateThumbhashAsync`, that decodes into a blurry preview of the image. It's sent with the rest of your data, so the preview shows before the download even starts.
+
+To have images ready before a screen opens, fetch them ahead with `Image.prefetch(urls, "memory-disk")`, for example while the user is still on the screen before.
+
+## Asking for the right size
+
+Decoding at the view's size saves memory on the device, but the full file still has to be downloaded and read. The bigger saving is asking the server for the size you show. Most image services and CDNs take a width in the URL. Ask for the view's size in points times the screen's pixel density:
+
+```tsx title="Requesting the pixels the screen can show"
+import { PixelRatio } from "react-native";
+
+const width = PixelRatio.getPixelSizeForLayoutSize(100); // 300 on a 3x screen
+const uri = `${photo.url}?w=${width}`;
+```
+
+When you have the same image at several sizes, pass them all as an array of sources, each with its `width` and `height`. `expo-image` picks the one that best fits the view at the screen's density.
+
+## System icons
+
+`expo-symbols` draws SF Symbols on iOS and Material Symbols on Android from one component. The two sets come from different places, and that changes how each one behaves.
+
+<Diagram
+  name="native-ui/images-and-icons/one-icon-two-sets"
+  alt="An orange box at the top holds SymbolView name with ios heart.fill and android favorite, with arrows down to two columns. iOS: a green box, SF Symbols, part of iOS itself. Notes: nothing to ship, the system draws the symbol as an image; its weights match the weights of the system font; a symbol from a newer iOS than the device has shows nothing. Android: a green box, Material Symbols, a font shipped in your app. Notes: about 1 MB per weight, loaded the first time a symbol is drawn; each symbol is drawn as text, in that font, at the size you pass; until the font loads, the icon is an empty square. A blue box says: name every icon for both platforms; a plain string is an SF Symbol name, so on Android it shows only the fallback. Caption: orange is your JavaScript, green is what each platform draws."
+/>
+
+- **SF Symbols** are part of iOS. The system draws each one as an image, in weights that match the system font. New symbols arrive with each iOS version, and the SF Symbols app shows which version each one needs.
+- **Material Symbols** aren't part of Android. `expo-symbols` ships them as a font of about 1 MB per weight, loads it with `expo-font` the first time a symbol is drawn, and draws each symbol as a text character in that font.
+
+```tsx title="One icon, named for each platform"
+import { SymbolView } from "expo-symbols";
+
+export function LikeIcon() {
+  return (
+    <SymbolView
+      name={{ ios: "heart", android: "favorite" }}
+      size={24}
+      tintColor="#e5484d"
+      fallback={<HeartImage />}
+    />
+  );
+}
+```
+
+`fallback` shows when there's no name for the current platform. The two sets don't always have a match: a symbol one platform has, the other may not, and an action can look different on each, as share does.
+
+Native tabs, header items and menus take symbol names directly, without `SymbolView`; [Native Navigation](/docs/native-ui/native-navigation) and [Sheets, Modals and Menus](/docs/native-ui/sheets-modals-and-menus) show where. On iOS, `expo-image` also draws an SF Symbol from a source like `"sf:star.fill"`.
+
+Icons that are part of your own design, such as a logo or a custom set, belong in SVG files, which `expo-image` can draw, or in an icon font. They look the same on both platforms, which is what you want for them.
+
+How a screen reader announces an image or icon, and how to hide one that's only decoration, is covered in [Accessibility](/docs/native-ui/accessibility).
+
+## Common pitfalls
+
+### The app is killed while scrolling a photo feed
+
+The app closes with no error after scrolling through a few screens of photos, often only on older phones. Each photo was decoded far larger than its view, and the system ran out of memory. **Request each image at the size it's shown, and keep `expo-image`'s downscaling on (`allowDownscaling`, the default). On iOS, set `enforceEarlyResizing` for very large images so they're never decoded at full size.**
+
+### Images download again on every launch
+
+The network log shows the same pictures fetched each time the app starts, though `expo-image` caches to disk by default. The URLs are signed, so each request carries a new token, and each new URL is a new cache key. **Pass a `cacheKey` that stays the same for the same picture, such as the image's id.**
+
+### An image flashes blank when you go back to a screen
+
+Returning to a screen shows its images empty for a moment, then fills them in. With the default `cachePolicy="disk"`, nothing is kept in memory, so each image is read from disk and decoded again. **Use `cachePolicy="memory-disk"` for images the user sees again and again.**
+
+### An icon is missing on Android
+
+A `SymbolView` shows on iOS, but on Android the space is empty or shows the fallback. Its `name` is a plain string, which `expo-symbols` reads as an SF Symbol name, so Android has no symbol to draw. **Pass `name={{ ios: "...", android: "..." }}` with a Material Symbols name for Android.**
+
+### An SF Symbol is blank on some iPhones
+
+The icon shows on your phone but not on a tester's older one, and the fallback doesn't appear either. The symbol was added in a newer iOS than the device has, so iOS returns nothing for that name. **Check each symbol's availability in the SF Symbols app, and pick one that exists on your app's lowest supported iOS version.**
+
+### Icons appear a moment after the screen on Android
+
+On the first screen after launch, Material Symbols pop in a beat after everything else. The symbol font is loaded the first time a `SymbolView` draws, so the icons wait for it. **Load the font while the splash screen is still up, with `useFonts({ MaterialSymbols_400Regular })` from `expo-font` and the font from `@expo-google-fonts/material-symbols`.**
+
+<WhatThisReplaced>
+
+React Native's `<Image>` has used Fresco on Android since React Native first shipped for Android in 2015, and its own image loader on iOS. Apps that needed stronger caching added community libraries such as `react-native-fast-image`, which wrapped SDWebImage and Glide in a hand-written [native view](/docs/history/legacy-native-modules). `expo-image`, built on the same two libraries, reached 1.0 with Expo SDK 48 in February 2023. Icons mostly came from icon fonts such as `react-native-vector-icons`, which draw the same icon on both platforms. `expo-symbols` started with SF Symbols on iOS and added Material Symbols on Android in Expo SDK 55, in early 2026. Both packages still change between SDKs, so check the docs for the one you use.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Lists" href="/docs/rendering-and-state/lists" description="Recycling rows, and why a reused image view shows the wrong picture." />
+  <Card title="Threads" href="/docs/foundations/threads" description="Where decoding runs, and why it stays off the main thread." />
+  <Card title="Native Navigation" href="/docs/native-ui/native-navigation" description="Tabs and header items that take system symbol names." />
+  <Card title="Platform Differences" href="/docs/native-ui/platform-differences" description="Which differences to keep, including each platform's icons." />
+</Cards>
+
+## Sources
+
+- [Image](https://docs.expo.dev/versions/latest/sdk/image/), Expo docs (`cachePolicy`, `cacheKey`, `placeholder`, `prefetch`, `recyclingKey`, `sf:` sources, SVG)
+- [expo-image 58.0.19](https://www.npmjs.com/package/expo-image), npm (`disk` default skips the memory cache on both platforms, downscaling after decode on iOS unless `enforceEarlyResizing`, 1.0 release date)
+- [Symbols](https://docs.expo.dev/versions/latest/sdk/symbols/), Expo docs (SF Symbols on iOS, Material Symbols on Android, `fallback`)
+- [expo-symbols 58.0.5](https://www.npmjs.com/package/expo-symbols), npm (Android draws symbols as text after loading the font with `expo-font`, plain string names are iOS only, Material Symbols added in 55.0.0)
+- [Image](https://reactnative.dev/docs/image), React Native docs (`resizeMethod`, `cache`, `defaultSource`)
+- [Images](https://reactnative.dev/docs/images), React Native docs (bundled images and `@2x`/`@3x` files)
+- [react-native 0.88.1](https://www.npmjs.com/package/react-native), npm (iOS decoded image cache limits, decoding to the view's size, `pickScale`, Fresco on Android)
+- [SF Symbols](https://developer.apple.com/sf-symbols/), Apple
+- [Material Symbols](https://fonts.google.com/icons), Google Fonts
