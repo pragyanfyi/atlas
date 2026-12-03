@@ -98,8 +98,15 @@ export default function Inbox() {
   return (
     <>
       <Stack.Title large>Inbox</Stack.Title>
-      <Stack.SearchBar placeholder="Search mail" onChangeText={(e) => setQuery(e.nativeEvent.text)} />
-      <FlatList contentInsetAdjustmentBehavior="automatic" data={messages} renderItem={renderMessage} />
+      <Stack.SearchBar
+        placeholder="Search mail"
+        onChangeText={(e) => setQuery(e.nativeEvent.text)}
+      />
+      <FlatList
+        contentInsetAdjustmentBehavior="automatic"
+        data={messages}
+        renderItem={renderMessage}
+      />
     </>
   );
 }
