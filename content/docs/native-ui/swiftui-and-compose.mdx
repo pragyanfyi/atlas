@@ -2,3 +2,197 @@
 title: "SwiftUI and Compose"
 description: "Using the platform UI frameworks from React Native."
 ---
+
+SwiftUI and Jetpack Compose are the platforms' current UI frameworks: SwiftUI on Apple platforms, Compose on Android. Both are declarative, like React. You describe the UI for the current state, and the framework works out what to change on screen. Using them from React Native means handing one piece of your screen to SwiftUI or Compose. That piece is drawn and laid out by the platform's framework instead of by React Native's views.
+
+The usual way to do it is Expo UI, the `@expo/ui` package, which lets you write SwiftUI and Compose components in JSX. For a view no package offers, you write your own in Swift or Kotlin with the Expo Modules API.
+
+<Rule>Use SwiftUI or Compose for the controls React Native doesn't have, keep each one inside a small Host with a clear size, and leave your screens, lists and layout in React Native.</Rule>
+
+<HelpsToKnow>
+
+- [Host Components](/docs/foundations/host-components): how React Native's own components become UIKit and Android views.
+- [Layout](/docs/foundations/layout): how Yoga sizes and places every React Native view.
+- [What Native Means](/docs/native-ui): the platform's control, a lookalike, or your own design.
+- [Threads](/docs/foundations/threads): why a control that waits for JavaScript feels slow when JavaScript is busy.
+
+</HelpsToKnow>
+
+## Why it exists
+
+React Native's built-in components wrap the platforms' older UI toolkits: UIKit on iOS and the Android view system. Those toolkits still work, but the platforms now add new controls to SwiftUI and Compose first, and some only there. A gauge, a `Form` with grouped sections, the Liquid Glass effect on iOS 26, Material 3's newer loading indicators and floating toolbars: none of these has a React Native component, and rebuilding one from views gives you a [lookalike](/docs/native-ui) that falls behind the next OS update.
+
+Before Expo UI, using one of these meant writing a native view for each control: a Swift or Kotlin class that hosted the SwiftUI or Compose view, passed props across, and reported its size back to React Native by hand. Expo UI does that once, for a whole library of components, and lets you combine them in JSX.
+
+## When you don't need this
+
+- **React Native or a library already has the control.** `<Switch>`, a native stack, native tabs, the platform's sheets and menus are already the platform's own, with no second layout system involved.
+- **The control is part of your own design.** A branded button or a card looks the same on both platforms by design. Build it from views, where it shares your theme and layout.
+- **You'd be drawing a whole screen.** A screen built entirely in SwiftUI or Compose works, but the more of your app sits inside a Host, the more of it can't use your React Native components, styles and libraries.
+
+## How it works
+
+A `Host` is a React Native view with a SwiftUI or Compose tree inside it. Outside the Host, Yoga lays out your views with flexbox. Inside, the platform's framework does the layout, with its own stacks and rows.
+
+<Diagram
+  name="native-ui/swiftui-and-compose/two-layout-systems"
+  alt="An orange box labelled your screen, React Native views laid out by Yoga, holds an orange Text and an orange Image, and a green box labelled Host, SwiftUI on iOS, Compose on Android, laid out by the platform. Inside the Host are two green boxes, Toggle or Switch and DatePicker, and a dashed orange box labelled RNHostView, React Native again, laid out by Yoga, holding an orange View for your own chart. Notes on the right say: Yoga sizes the Host like any other view, from its style or from its content; inside, SwiftUI or Compose places every child, and flexbox styles don't reach in; RNHostView hands one piece back to React Native. A blue box below says: a Host is one React Native view with a SwiftUI or Compose tree inside; keep it small, around one control or one group, so the edge between the two stays easy to follow. Caption: orange is laid out by React Native, green by SwiftUI or Compose."
+/>
+
+- **The Host.** To React Native, it's an ordinary view with a size and a position. On iOS it holds a `UIHostingController`, UIKit's container for SwiftUI views. On Android it holds a Compose view.
+- **The components inside.** Each Expo UI component is a real SwiftUI view or Compose function, with the same name and props as its native version. Their layout comes from the platform: `HStack` and `VStack` in SwiftUI, `Row` and `Column` in Compose, and changes such as padding or a font are passed as `modifiers`, the way SwiftUI and Compose apply them.
+- **RNHostView.** Wrapping React Native views in `RNHostView` hands that piece back to Yoga. It's how a SwiftUI sheet or form can hold one of your own components.
+
+Every Expo UI component must sit inside a Host. A plain React Native view inside a Host switches back to React Native, so an Expo UI component inside that view needs a Host of its own.
+
+<UnderTheHood title="how a Host builds its tree">
+
+Your JSX still goes through React and [Fabric](/docs/new-architecture/fabric) like any other component. Each Expo UI component is a native component that Fabric creates and mounts as a child of the Host. On iOS, the Host doesn't add those children as UIKit views. It collects them into its SwiftUI view, so SwiftUI sees one tree of views it can lay out and animate together. A React Native view among them is wrapped in a SwiftUI view that holds a UIKit view. It still shows up, but SwiftUI and Yoga don't agree on its size unless `RNHostView` sits between them.
+
+When a prop changes, Fabric passes the new props to the native component, and SwiftUI or Compose redraws its own part of the tree. React doesn't re-render the platform's views; it only updates the values they read.
+
+</UnderTheHood>
+
+## Three ways to import
+
+Expo UI comes in three layers, from the most shared to the most platform-specific.
+
+| Import | What you get | Use it for |
+| --- | --- | --- |
+| `@expo/ui` | Universal components: `Switch`, `Slider`, `Picker`, `TextInput`, `BottomSheet`, `Row`, `Column` and more, each drawn by SwiftUI on iOS and Compose on Android | One control in shared code |
+| `@expo/ui/swift-ui`, `@expo/ui/jetpack-compose` | Each framework's own components and modifiers, named as they are in Swift and Kotlin | A control one platform has, or full control of the details |
+| `@expo/ui/community/...` | Replacements for popular community libraries, such as the date picker, slider and bottom sheet, with the same props | Swapping a library for the platform's own version |
+
+Start with the universal layer. It works like a React Native component: one import, one set of props, the platform's own control on each side.
+
+```tsx title="One switch, drawn by SwiftUI on iOS and Compose on Android"
+import { Host, Switch } from "@expo/ui";
+import { useState } from "react";
+
+export function NotificationsSwitch() {
+  const [on, setOn] = useState(false);
+
+  return (
+    <Host matchContents>
+      <Switch value={on} onValueChange={setOn} label="Notifications" />
+    </Host>
+  );
+}
+```
+
+Move to the platform layer when a control exists on one platform only, or when the universal props don't cover what you need. Since `@expo/ui/swift-ui` only runs on Apple platforms, the code goes in a platform file, as in [Platform Differences](/docs/native-ui/platform-differences):
+
+```tsx title="components/StorageGauge.ios.tsx: a SwiftUI-only control"
+import { Gauge, Host, Text } from "@expo/ui/swift-ui";
+import { padding } from "@expo/ui/swift-ui/modifiers";
+
+export function StorageGauge({ used }: { used: number }) {
+  return (
+    <Host matchContents={{ vertical: true }} style={{ width: "100%" }}>
+      <Gauge value={used} modifiers={[padding({ all: 16 })]}>
+        <Text>Storage</Text>
+      </Gauge>
+    </Host>
+  );
+}
+```
+
+`StorageGauge.android.tsx` then draws its own version, from Compose or from views.
+
+## Sizing a Host
+
+React Native has to know how big a Host is before it can place the views around it. A Host gets that size from one of two sides.
+
+<Diagram
+  name="native-ui/swiftui-and-compose/where-a-host-gets-its-size"
+  alt="Two columns. Left, from a style: an orange box, React Native layout, style height 300 or flex 1, points down to a dashed green Host, 300 tall, with a green box inside: SwiftUI or Compose fills the space it's given. Below: for things that fill space, a form, a list, a scroll view. Right, from its content, matchContents: a green box, SwiftUI or Compose measures its content, points down to a dashed green box, Host takes that size, which points down to an orange box, React Native lays out the views around it. Below: for things with their own size, a toggle, a button, a picker. A blue box below says: give each Host its size from one side; with neither a size nor matchContents, it can end up with no height at all, and nothing shows; matchContents is read once, when the Host mounts. Caption: orange is laid out by React Native, green by SwiftUI or Compose."
+/>
+
+- **From a style.** Give the Host a size like any view, with `flex: 1` or a height. SwiftUI or Compose then fills that space. This suits things that fill an area, such as a `Form`, a list or a scroll view.
+- **From its content.** With `matchContents`, the platform measures what's inside and the Host takes that size. This suits things with a natural size, such as a switch, a button or a picker. It can be set per axis: `matchContents={{ vertical: true }}` with a width from the style takes the height from the content and the width from React Native, which is what a slider or gauge needs.
+
+A scroll view or a lazy list has no natural size along the axis it scrolls, so don't use `matchContents` on that axis. Give it a size from the style instead.
+
+## Your own SwiftUI or Compose view
+
+When no package has the view you need, you can write it yourself with the [Expo Modules API](/docs/expo/expo-modules-api). A module can define a view as a SwiftUI view on iOS and a composable function on Android, and use it from JavaScript like any native view. Registering it with Expo UI's `ExpoUIView` lets it sit inside a Host next to Expo UI's components and accept the same modifiers.
+
+```swift title="ios/MyUiModule.swift: a SwiftUI view in a local module"
+import ExpoModulesCore
+import ExpoUI
+import SwiftUI
+
+final class BadgeProps: UIBaseViewProps {
+  @Field var title: String = ""
+}
+
+struct BadgeView: ExpoSwiftUI.View {
+  @ObservedObject var props: BadgeProps
+
+  var body: some View {
+    Text(props.title).font(.caption.bold())
+  }
+}
+
+public class MyUiModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("MyUi")
+    ExpoUIView(BadgeView.self)
+  }
+}
+```
+
+The view is native code, so it needs a [development build](/docs/expo/expo-go-and-development-builds). Expo Go already includes Expo UI's own components, but not views you write.
+
+## Common pitfalls
+
+### A Host shows nothing
+
+The Host is on screen but empty, or the views below it sit where it should be. It has no size: no style gives it one and `matchContents` isn't set, so React Native lays it out with no height. **Give the Host a size from a style, or set `matchContents`.**
+
+### A flex style inside a Host does nothing
+
+`flex: 1`, `gap` or `alignItems` on something inside a Host has no effect. Inside a Host, SwiftUI or Compose does the layout, and Yoga's styles don't reach it. **Lay out with the platform's stacks and rows, or Expo UI's universal `Row` and `Column`, and use modifiers for spacing and size, such as `padding` and `frame` in SwiftUI or `paddingAll` and `size` in Compose.**
+
+### A list inside a Host crashes or won't scroll
+
+A Compose `LazyColumn` or a SwiftUI scroll view crashes, or grows to its full length and never scrolls. `matchContents` asks it for its natural size along the axis it scrolls, which it doesn't have. **Size the Host from a style on the scrolling axis**, such as `flex: 1`.
+
+### A switch is slow to flip while JavaScript is busy
+
+Tapping an Expo UI switch or toggle does nothing for a moment when the app is loading or rendering. The control shows the value React passes it, so it only flips once your state update has run in JavaScript and the new prop has come back. **Keep heavy work off the JavaScript thread, or for a control that must answer instantly, drive it from native state with `useNativeState` and the control's `Sync` version, such as `SyncToggle` or `SyncSwitch`, which updates on the UI thread and needs `react-native-worklets`.**
+
+### "A `Host` is rendered directly inside another `Host`"
+
+Development builds log this warning, and the inner content is placed wrong or a `Pressable` inside it cancels its press. A Host was put directly inside another Host's SwiftUI or Compose content, so React Native can't see where it ended up. **Use the outer Host's components directly, or wrap the inner Host in `RNHostView`.**
+
+### An Expo UI upgrade breaks the build
+
+After updating the Expo SDK, props are renamed or a component is gone. Expo UI's components follow the platforms' own APIs, and its changelog still has breaking changes between SDK versions. **Read the `@expo/ui` changelog for each SDK upgrade, and keep its components behind your own small wrappers** so a rename touches one file.
+
+<WhatThisReplaced>
+
+React Native's own components have always wrapped UIKit and Android views, drawn through [Paper](/docs/history/paper-renderer) and later Fabric. SwiftUI arrived in 2019 and Compose reached its first stable release in 2021, and for years the only way to use either from React Native was a hand-written [native view](/docs/history/legacy-native-modules) per control, hosting the SwiftUI or Compose view inside a UIKit or Android view and passing its size back to React Native by hand. Expo UI first shipped as an alpha in 2025, and since Expo SDK 55 in early 2026 its version has followed the SDK. Its API still changes between SDKs, so check the docs for the one you use.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Host Components" href="/docs/foundations/host-components" description="How React Native's own components become platform views." />
+  <Card title="Layout" href="/docs/foundations/layout" description="How Yoga sizes and places views, up to the edge of a Host." />
+  <Card title="Expo Modules API" href="/docs/expo/expo-modules-api" description="How to write a native module or view in Swift and Kotlin." />
+  <Card title="Sheets, Modals and Menus" href="/docs/native-ui/sheets-modals-and-menus" description="The platform's own sheets and menus, including Expo UI's." />
+</Cards>
+
+## Sources
+
+- [Expo UI](https://docs.expo.dev/versions/latest/sdk/ui/), Expo docs (the three layers, every component needs a Host, Yoga not available inside, included in Expo Go)
+- [SwiftUI](https://docs.expo.dev/versions/latest/sdk/ui/swift-ui/), Expo docs (Host, modifiers)
+- [Host](https://docs.expo.dev/versions/latest/sdk/ui/swift-ui/host/), Expo docs (`matchContents` set once on mount, per axis, not on a scroll axis)
+- [RNHostView](https://docs.expo.dev/versions/latest/sdk/ui/swift-ui/rnhostview/), Expo docs (React Native views inside SwiftUI)
+- [Jetpack Compose Host](https://docs.expo.dev/versions/latest/sdk/ui/jetpack-compose/host/), Expo docs (lazy lists and `matchContents`)
+- [Extending with SwiftUI](https://docs.expo.dev/versions/latest/sdk/ui/swift-ui/extending/), Expo docs (`ExpoSwiftUI.View`, `ExpoUIView`, development build)
+- [@expo/ui 58.1.0](https://www.npmjs.com/package/@expo/ui), npm (controlled `Toggle`, `useNativeState` and `SyncToggle`, the nested Host warning, the changelog from the 2025 alpha to SDK 55)
+- [SwiftUI](https://developer.apple.com/xcode/swiftui/), Apple
+- [Jetpack Compose](https://developer.android.com/compose), Android Developers
