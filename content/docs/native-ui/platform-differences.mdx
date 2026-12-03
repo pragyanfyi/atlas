@@ -2,3 +2,219 @@
 title: "Platform Differences"
 description: "When iOS and Android should differ, and how to split code cleanly."
 ---
+
+A platform difference is any place where your app looks or behaves differently on iOS and Android. Many come for free: React Native draws every view with the platform's own views, so the same code gets each platform's fonts, text layout, shadows and controls. Others you add on purpose, with `Platform.OS` or a file ending in `.ios.tsx`.
+
+The work isn't removing them. It's deciding which differences to keep, which to hide, and where in your code the split should live.
+
+<Rule>Keep a difference when users learned it from their platform, hide it when nobody chose it, and put every split inside one small component so your screens never check the platform.</Rule>
+
+<HelpsToKnow>
+
+- [What Is React Native](/docs/foundations/what-is-react-native): which parts are shared across platforms, and which are drawn by each one.
+- [Host Components](/docs/foundations/host-components): how a `<Text>` or `<View>` becomes a real platform view.
+- [What Native Means](/docs/native-ui): the platform's control, a lookalike, or your own design.
+- [Metro and the Bundle](/docs/foundations/metro-and-the-bundle): how the bundler finds the file behind each import.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Teams and users see an app in different ways. A designer draws one design, and a tester holds an iPhone and an Android phone side by side, so every difference between them looks like a bug. A user has one phone. Someone on Android has never seen your iOS app, and they compare your app with the other apps on their own phone.
+
+That leads to two opposite mistakes:
+
+- **Making both the same.** The app picks one platform's habits and forces them on the other: an iOS-style back arrow and action sheet on Android, or a Material ripple on iOS. Each one looks right in the design file and feels foreign on the phone.
+- **Leaving every difference in.** Differences that come from how each platform draws stay in by accident: text sits a few pixels lower on Android, a card has a shadow on iOS and none on Android, a bold label shows up regular. Nobody chose these, and users see them as rough edges.
+
+## When you don't need this
+
+- **Your app ships on one platform.** There's nothing to split.
+- **You draw everything yourself.** A game or a drawing app that renders to a canvas looks the same everywhere, and users expect that.
+- **The platform's control already does it.** A native stack, native tabs, `Alert` and `<Switch>` already behave the way each platform does, with no code from you. Most of the time, the right split is no split.
+
+## How it works
+
+Every difference between your iOS and Android app is one of three kinds, and each kind gets a different answer.
+
+<Diagram
+  name="native-ui/platform-differences/three-kinds-of-difference"
+  alt="Three columns. Green: behaviour users learned from the platform, for example going back, pressed feedback, menus, alerts and sheets, date and time pickers, system icons and haptics; what to do: keep it, let each platform do its own. Orange: your own design, for example colours and type, layout and spacing, illustrations, your own buttons and cards, words and tone; what to do: make it the same on both. Red: accidents of how each platform draws, for example text line height and padding, shadows, font weights, text input padding, default fonts; what to do: hide it, smooth it over in one shared component. A blue box below says: users compare your app with the other apps on their own phone, not with your app on the other platform; keep what they learned from their phone, and make only your own design match. Caption: green is the platform's, orange is yours, red is a difference nobody chose."
+/>
+
+- **Behaviour users learned from the platform.** How back works, how a pressed button answers, what a menu looks like. Users do these without looking, so **keep them different**, and let each platform do its own.
+- **Your own design.** Your colours, type, spacing and components. Nobody learned these from the platform, so **make them the same** on both, from one theme.
+- **Accidents of how each platform draws.** Each platform's text engine, shadows and default styles give the same code slightly different results. Nobody chose these, so **hide them**, once, inside a shared component.
+
+The test for any one difference is the question users would ask: "is this how my phone does it?" If the answer is yes on both platforms, the difference stays.
+
+## Differences to keep
+
+These are the ones users meet in almost every app. The platform's own control gets them right without any split in your code.
+
+| | iOS | Android | How to get both |
+| --- | --- | --- | --- |
+| Going back | Swipe from the left edge | System back gesture or button | A native stack, from [Native Navigation](/docs/native-ui/native-navigation) |
+| Pressed feedback | The item dims or highlights | A ripple from the touch point | A `pressed` style, plus `android_ripple` |
+| Menus, alerts, sheets | The system's own | The system's own | The platform's versions, from [Sheets, Modals and Menus](/docs/native-ui/sheets-modals-and-menus) |
+| Date and time pickers | A calendar or wheels | A calendar in a dialog | The platform's own picker, through `@expo/ui` |
+| System icons | SF Symbols | Material Symbols | `expo-symbols`, which draws each platform's set |
+| Default font | San Francisco | Roboto | The system font, unless your brand has its own |
+
+The last row is the edge between kinds. With no brand font, the system font is part of the platform's look, so keep it. With a brand font, type is part of your design, so use it on both.
+
+## Differences to hide
+
+These come from the platform's drawing, not from anything users learned. Each has a fix that works on both platforms, so the fix belongs in a shared component, not in a platform check.
+
+| Difference | Why it happens | The fix |
+| --- | --- | --- |
+| Text sits lower on Android | Android adds the font's extra padding above and below each line by default | `includeFontPadding: false` |
+| A shadow shows only on iOS | The `shadow*` styles are iOS only, and Android's `elevation` draws a different shadow | `boxShadow`, which works on both |
+| A custom bold font shows regular on Android | Android finds a font file by its name, so `fontWeight` can't pick another file | Declare each weight in `expo-font`'s config plugin |
+| Text wraps differently | Each platform measures text with its own engine | Let containers size to their text, from [Layout](/docs/foundations/layout) |
+| A text input is taller on Android | Android puts padding inside a `TextInput` by default | Set the padding yourself |
+
+A shared text component is the usual home for these fixes. Every screen uses it, and none of them ever has to know which platform is running:
+
+```tsx title="components/AppText.tsx: one place that hides text differences"
+import { StyleSheet, Text, type TextProps } from "react-native";
+
+export function AppText({ style, ...props }: TextProps) {
+  return <Text {...props} style={[styles.text, style]} />;
+}
+
+const styles = StyleSheet.create({
+  text: {
+    fontFamily: "Inter",
+    includeFontPadding: false, // Android only; iOS ignores it
+  },
+});
+```
+
+`boxShadow` came with React Native 0.76 and needs the New Architecture. It takes the same syntax as CSS, so one style draws the same shadow on both platforms. On Android, a shadow outside the view needs Android 9 or later:
+
+```tsx title="One shadow for both platforms"
+const styles = StyleSheet.create({
+  card: {
+    borderRadius: 12,
+    boxShadow: "0 2px 8px rgba(0, 0, 0, 0.15)",
+  },
+});
+```
+
+## Splitting the code
+
+When something does need different code, React Native gives you two ways to split it. Which one to use depends on how much of the code differs.
+
+<Diagram
+  name="native-ui/platform-differences/one-source-two-bundles"
+  alt="On the left, your code, three orange files: Card.tsx, containing Platform.OS === ios ? 44 : 56; DatePicker.ios.tsx; DatePicker.android.tsx. Blue arrows lead to two grey boxes: Metro builds for iOS, which takes Card.tsx and DatePicker.ios.tsx, and Metro builds for Android, which takes Card.tsx and DatePicker.android.tsx. Each leads to an orange bundle on the right. iOS bundle: Card.tsx, DatePicker.ios.tsx, and in release, Platform.OS is ios. Android bundle: Card.tsx, DatePicker.android.tsx, and in release, Platform.OS is android. A note says: a platform file is picked when the bundle is built, so the other platform's file is never in it; Platform.OS is read while the app runs in development, and replaced by a fixed string in release builds, so the minifier can drop the branch that never runs. A blue box below says: split by file when a whole component differs; branch on Platform.OS or Platform.select when it's a value or a style; either way, keep the split inside one component. Caption: orange is your JavaScript, before and after the build; grey is the bundler, on your computer."
+/>
+
+### A value or a style: Platform.OS and Platform.select
+
+`Platform.OS` is `"ios"` or `"android"`. `Platform.select` takes an object with a key per platform and returns the one for the current platform. It also accepts `native`, for both iOS and Android, and `default`, for anything without its own key.
+
+```tsx title="Branching on the platform for one value"
+import { Platform, StyleSheet } from "react-native";
+
+const styles = StyleSheet.create({
+  title: {
+    fontSize: 17,
+    ...Platform.select({
+      ios: { fontWeight: "600" },
+      android: { fontWeight: "500", letterSpacing: 0.15 },
+    }),
+  },
+});
+```
+
+Use these for a value, a style or a prop. When a component has more than two or three of them, the two platforms have become two components, and a file split reads better.
+
+`Platform.Version` tells you the OS version, but in two different forms: the API level as a number on Android, such as `35`, and the version as a string on iOS, such as `"18.2"`.
+
+### A whole component: platform files
+
+Give a file a `.ios.tsx` or `.android.tsx` ending, and import it without the ending. Metro picks the file for the platform it's building, so each bundle contains only its own version. A `.native.tsx` file covers both iOS and Android, for a component that only differs from its web version.
+
+```text title="One component, a file per platform"
+components/
+  DatePicker.tsx           the shared props type, and the fallback
+  DatePicker.ios.tsx
+  DatePicker.android.tsx
+screens/
+  Profile.tsx              import { DatePicker } from "../components/DatePicker"
+```
+
+Both platform files must export the same names with the same props, since every screen imports them as one. The plain `DatePicker.tsx` holds the props type both import, and gives TypeScript and the web a file to find.
+
+Expo Router accepts platform files for routes and layouts too, such as `app/_layout.ios.tsx`, as long as a plain `app/_layout.tsx` sits next to it.
+
+### Where the split lives
+
+The smallest place that holds the whole difference is the right place. A pressed style lives inside your button. A date picker that's a different control on each platform lives in two files behind one import. A screen almost never needs a platform check, because everything it renders already handles its own.
+
+<UnderTheHood title="when the other platform's code is left out">
+
+A platform file is chosen when Metro resolves imports, so the other platform's file never reaches the bundle, in development or in release.
+
+`Platform.OS` is different. In development it's read while the app runs, so both branches of every check are in the bundle. In release builds, `babel-preset-expo` replaces `Platform.OS` with a fixed string, and `Platform.select` with the matching value, before the minifier runs. The minifier then sees `"android" === "ios"`, knows it's always false, and drops that branch. This only works when `Platform` is imported under that name and the object passed to `Platform.select` is written out in place.
+
+Code inside a dropped branch is removed, but an `import` at the top of the file is not. A module imported at the top runs on both platforms, whatever your branches say.
+
+</UnderTheHood>
+
+## Common pitfalls
+
+### Platform checks are spread across every screen
+
+Fixing a platform bug means searching the whole app for `Platform.OS`, and each fix misses a screen or two. The difference was split where it showed up, not where it lives. **Move each check into the one component that owns the difference**, such as a shared button, text or card, and let screens use that component.
+
+### An iOS-only library breaks the Android app
+
+The app crashes at startup on Android, or a call throws, after adding a library that only has iOS code. A platform check around the call doesn't help, because the `import` at the top of the file runs on both platforms. **Import the library only from a `.ios.tsx` file**, and give the `.android.tsx` file its own version or nothing.
+
+### A custom font's bold weight shows as regular on Android
+
+Text set in your font with `fontWeight: "700"` is bold on iOS and regular on Android. iOS finds the bold file from the family name and weight. Android finds a font file by its own name, so it can't pick a different file for a weight. **List each weight's file under one family in the `android.fonts` option of `expo-font`'s config plugin**, and `fontWeight` picks the right file on both.
+
+### Text sits lower on Android
+
+Labels look vertically centred on iOS but a few pixels low on Android, and lines take more height. Android adds the font's extra padding above and below the text. **Set `includeFontPadding: false` in your shared text component.** iOS ignores the style, so it needs no platform check.
+
+### A version check fails on some iPhones
+
+A check like `Platform.Version >= 17` works on Android and on most iPhones, but fails on some. On iOS the version is a string, and a string like `"17.0.1"` doesn't convert to a number, so the comparison is always false. **Parse the major version first**: `parseInt(String(Platform.Version), 10)`.
+
+### Expo Router fails with "does not have a fallback sibling file"
+
+The app fails to load with "The file ... does not have a fallback sibling file without a platform extension." Expo Router needs every route to exist on every platform. **Add a plain file next to each platform route**, such as `_layout.tsx` beside `_layout.ios.tsx`, even if it only re-exports one of them.
+
+### Tests pass, but the Android version is broken
+
+The tests are green, yet an Android-only file has a bug they never caught. `jest-expo` runs tests as iOS by default, so `.android.tsx` files are never loaded. **Use the `jest-expo/universal` preset**, or list `jest-expo/ios` and `jest-expo/android` as separate projects, so each test runs once per platform.
+
+## Related
+
+<Cards>
+  <Card title="Host Components" href="/docs/foundations/host-components" description="Why the same component is drawn by different views on each platform." />
+  <Card title="Layout" href="/docs/foundations/layout" description="How each platform's text engine feeds into the shared layout." />
+  <Card title="Metro and the Bundle" href="/docs/foundations/metro-and-the-bundle" description="How Metro resolves platform files when it builds each bundle." />
+  <Card title="Native Navigation" href="/docs/native-ui/native-navigation" description="Native stacks and tabs, which keep the platform's own back and bars." />
+</Cards>
+
+## Sources
+
+- [Platform-Specific Code](https://reactnative.dev/docs/platform-specific-code), React Native docs (`Platform.OS`, `Platform.select`, platform files)
+- [Platform](https://reactnative.dev/docs/platform), React Native docs (`Platform.Version` as a number on Android and a string on iOS)
+- [React Native 0.76](https://reactnative.dev/blog/2024/10/23/release-0.76-new-architecture), React Native blog (`boxShadow` and `filter`)
+- [View style props](https://reactnative.dev/docs/view-style-props), React Native docs (`boxShadow`: New Architecture only, outset shadows on Android 9 and later)
+- [Text style props](https://reactnative.dev/docs/text-style-props), React Native docs (`includeFontPadding`)
+- [Platform-specific extensions and module](https://docs.expo.dev/router/advanced/platform-specific-modules/), Expo docs (platform routes need a plain sibling)
+- [Fonts](https://docs.expo.dev/develop/user-interface/fonts/), Expo docs (the `expo-font` config plugin)
+- [Symbols](https://docs.expo.dev/versions/latest/sdk/symbols/), Expo docs (SF Symbols on iOS, Material Symbols on Android)
+- [jest-expo README](https://github.com/expo/expo/tree/main/packages/jest-expo), Expo (iOS by default, the universal preset)
+- [babel-preset-expo source](https://github.com/expo/expo/tree/main/packages/babel-preset-expo), Expo (`Platform.OS` and `Platform.select` inlined in production)
+- [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines), Apple
+- [Material Design 3](https://m3.material.io), Google
