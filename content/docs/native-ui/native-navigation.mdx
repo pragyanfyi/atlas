@@ -80,10 +80,18 @@ import { useNavigation, usePreventRemove } from "expo-router";
 
 const navigation = useNavigation();
 usePreventRemove(hasUnsavedChanges, ({ data }) => {
-  Alert.alert("Discard draft?", "Your message hasn't been sent.", [
-    { text: "Keep editing", style: "cancel" },
-    { text: "Discard", style: "destructive", onPress: () => navigation.dispatch(data.action) },
-  ]);
+  Alert.alert(
+    "Discard draft?",
+    "Your message hasn't been sent.",
+    [
+      { text: "Keep editing", style: "cancel" },
+      {
+        text: "Discard",
+        style: "destructive",
+        onPress: () => navigation.dispatch(data.action),
+      },
+    ],
+  );
 });
 ```
 
