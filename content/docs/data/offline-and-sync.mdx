@@ -2,3 +2,242 @@
 title: "Offline and Sync"
 description: "Cache-first versus local-first, and what sync engines do."
 ---
+
+An app works offline when the user can open it, read and change their data without a network, and find every change on the server once the network comes back. Sync is the part that moves those changes back and forth: the user's changes up to the server, and other people's changes down to the device.
+
+There are two ways to get there. A cache-first app keeps the server as the real copy. It saves the server's last answers on the device to show while offline, and holds the user's changes in a queue until it can send them. A local-first app gives its screens their own database on the device. Screens read and write only that database, and a sync engine copies changes between it and the server in the background, whether or not anyone is waiting.
+
+<Rule>An app keeps working offline only when its screens read from a copy on the device and every change is saved on the device first and sent to the server later, so for each kind of data you have to decide which copy is the real one and what wins when two copies disagree.</Rule>
+
+<HelpsToKnow>
+
+- [Three Places for Data](/docs/data): memory, the device and a server, and what a phone does to each.
+- [Fetching and Caching](/docs/data/fetching-and-caching): the query cache, mutations, and connecting the cache to the network.
+- [Storage](/docs/data/storage): key-value stores, SQLite and files on the device.
+
+</HelpsToKnow>
+
+## Why it exists
+
+A query cache with a persister already gets you part of the way. After a restart, the screens show the last answers they saved, and with the network connected to the cache, queries wait instead of failing. That covers reading.
+
+Writing is where it breaks. The user marks a task as done on a train with no signal. An optimistic update shows the change at once, the request fails, and the change flips back. Or the request waits for the network, but only in memory, and the user closes the app. Either way, the change the user saw happen never reaches the server, and nothing tells them.
+
+On a phone that's not an edge case. Signal drops in lifts, on trains and on planes, and the system stops apps in the background without asking. An app that people use to write things down, like notes, tasks, forms or messages, has to treat a change as safe the moment it's saved on the device, and deliver it whenever it can.
+
+## When you don't need this
+
+- **Actions that only make sense online.** A payment, booking the last seat or checking a live price has to reach the server now. Saving it for later would be wrong. Show that the network is needed, and let the user try again.
+- **Apps that mostly read.** A news app or a catalogue only needs its last answers on the device. A [query cache with a persister](/docs/data/fetching-and-caching#keeping-the-cache-across-launches) is enough, with no queue and no sync engine.
+- **Data that never leaves the device.** Settings or a journal with no account have no server copy to sync with. Keep them in [storage on the device](/docs/data/storage).
+
+## How it works
+
+### Cache-first and local-first
+
+The two approaches differ in what the screens read from, and so in what the user sees when the network is gone.
+
+<Diagram
+  name="data/offline-and-sync/cache-first-vs-local-first"
+  alt="Two columns. Left, cache-first: an orange screen box reads and writes an orange query cache in memory, holding last answers and changes waiting. Below it, a dashed arrow labelled persister to a green box, saved copy on the device, and an arrow labelled only online to a grey box, your API: the real copy. A red note: offline, old answers on screen, changes wait for the network. Right, local-first: an orange screen box reads and writes a green database on the device, the copy screens read and write. Below it, an orange sync engine, upload queue and changes in, connected to a grey box, your backend, which decides what's kept. A green note: offline, nothing changes for the screen. A blue box says: cache-first keeps the server's answers and asks it again. Local-first gives the screens their own database and syncs it with the server in the background. Caption: orange is your app's JavaScript, green is on the device, grey is the server."
+/>
+
+| | Cache-first | Local-first |
+| --- | --- | --- |
+| Screens read from | A query cache in memory, filled from the server | A database on the device |
+| A change goes | To the server, or into a queue while offline | Into the local database, then up to the server |
+| Offline, the user sees | The last answers, and their own changes if you show them optimistically | Everything on the device, as current as the last sync |
+| Changes from others arrive | When a query fetches again | When the sync engine pulls them in |
+| Built with | TanStack Query, a persister, paused mutations | A sync engine, like PowerSync or WatermelonDB |
+| Fits | Apps that mostly read, with a few changes | Apps where the user's own data is the point |
+
+It's a spectrum, not a choice made once. Many apps are cache-first for the feed and the profile, and local-first for the one thing users create, like their notes or a draft order.
+
+### The queue on the device
+
+Both approaches need the same thing under the hood: a queue of changes, saved on the device, that's sent in order once the network is back. It's often called an outbox.
+
+<Diagram
+  name="data/offline-and-sync/a-change-made-offline"
+  alt="Four numbered boxes in a row. 1, orange: tap Save, no network. 2, green: saved on the device, shown at once. 3, dashed green: waits in the queue, survives a restart. 4, orange: network back, sent with its id. An arrow goes from step 4 down to a grey box, server checks it. From there, an arrow to an orange box: accepted, removed from the queue, the server's version replaces yours. Another arrow to a red box: rejected, the change is undone on the device, and the user is told. A dashed red arrow to a dashed red box: answer lost on the way back, sent again, so the server has to spot a repeat by its id. A blue box says: for the user the change is real at step 2. For the server it's real only after step 4. Caption: the queue lives on the device, so a change waits for the network, not for the app to stay open."
+/>
+
+A few rules make a queue safe:
+
+- **Save before you show.** The change goes into storage on the device first. A change that's only in memory is lost when the system stops the app.
+- **Give each new record its id on the device.** A record created offline needs an id before the server has seen it, so other changes in the queue can refer to it. Use a UUID, from `Crypto.randomUUID()` in `expo-crypto`, not an id the server counts up.
+- **Send changes in the order they were made.** Creating a list and then adding an item to it fails if the item arrives first.
+- **Make sending twice harmless.** A request can reach the server and the answer can be lost on the way back. The app can't tell that apart from a request that never arrived, so it sends the change again. The server should treat a change it has already applied, recognised by its id, as done.
+- **Decide what a rejection means.** A change can be valid on the device and refused by the server, because the item was deleted or the user lost access. Something has to undo it on the device and tell the user.
+
+## Offline changes with TanStack Query
+
+TanStack Query can hold changes while offline without any extra library. With `onlineManager` connected to NetInfo, as [Fetching and Caching](/docs/data/fetching-and-caching#connecting-the-cache-to-the-phone) shows, a mutation started offline is paused instead of failing. Paused mutations are saved by the persister along with the queries, and sent when the network comes back.
+
+A saved mutation keeps its key and its variables, but not its function, since a function can't be written to storage. So register each mutation's function under its key, before the saved cache is loaded:
+
+```ts title="query-client.ts"
+import { QueryClient } from "@tanstack/react-query";
+
+export const queryClient = new QueryClient({
+  defaultOptions: { queries: { gcTime: 24 * 60 * 60 * 1000 } },
+});
+
+// a restored mutation finds its function and callbacks here, by its key
+queryClient.setMutationDefaults(["addTask"], {
+  mutationFn: (task: Task) => api.addTask(task),
+  scope: { id: "tasks" }, // send one at a time, in the order they were made
+  onMutate: async (task) => {
+    await queryClient.cancelQueries({ queryKey: ["tasks"] });
+    const previous = queryClient.getQueryData<Task[]>(["tasks"]);
+    queryClient.setQueryData<Task[]>(["tasks"], (old = []) => [...old, task]);
+    return { previous };
+  },
+  onError: (_error, _task, context) => {
+    queryClient.setQueryData(["tasks"], context?.previous);
+  },
+  onSettled: () => queryClient.invalidateQueries({ queryKey: ["tasks"] }),
+});
+```
+
+Then send the waiting mutations once the saved cache has loaded:
+
+```tsx title="app/_layout.tsx"
+<PersistQueryClientProvider
+  client={queryClient}
+  persistOptions={{ persister }}
+  onSuccess={() => queryClient.resumePausedMutations()}
+>
+  <Stack />
+</PersistQueryClientProvider>
+```
+
+A screen only names the mutation and passes a task that already has its id:
+
+```tsx title="add-task-button.tsx"
+import { useMutation } from "@tanstack/react-query";
+import * as Crypto from "expo-crypto";
+
+const addTask = useMutation<Task, Error, Task>({ mutationKey: ["addTask"] });
+addTask.mutate({ id: Crypto.randomUUID(), title, done: false });
+```
+
+`scope` matters more than it looks. Without it, paused mutations are all sent at the same time when the network comes back, in no particular order. Mutations that share a `scope.id` are sent one after another, in the order they were made.
+
+This is a queue, not a sync engine. It works well for a few changes made while the network is gone for minutes or hours. It doesn't pull in changes others made while you were offline until a query fetches again, and it has no answer for two people changing the same thing.
+
+## Local-first with a sync engine
+
+A sync engine gives your app a real database on the device, usually SQLite, and keeps it in step with your server. Screens query the local database and render again when the rows they read change. A write goes into the local database in a transaction, and the engine records it in an upload queue in the same database, so the queue survives a restart by design.
+
+In the background, the engine does two things:
+
+- **Changes up.** It takes waiting changes from the queue, in order, and hands them to code you write that sends them to your backend. The backend checks each one and applies it to the server's database. Only then is the change removed from the queue.
+- **Changes down.** It pulls whatever changed on the server since the last sync, for the part of the data this user is allowed to have, and writes it into the local database. Screens update on their own.
+
+Most engines leave the write side to you on purpose. Your backend already has the rules for who can change what, and it stays the place where they're enforced.
+
+```ts title="powersync-upload.ts"
+import type { PowerSyncDatabase } from "@powersync/react-native";
+
+// PowerSync calls this whenever there are changes waiting and the network is up
+export async function uploadData(db: PowerSyncDatabase) {
+  const transaction = await db.getNextCrudTransaction();
+  if (!transaction) return;
+
+  // each entry is a PUT, PATCH or DELETE of one row, in the order it was made
+  await api.applyChanges(transaction.crud.map((entry) => entry.toJSON()));
+  await transaction.complete(); // removes them from the upload queue
+}
+```
+
+<RepoCard owner="powersync-ja" repo="powersync-js" />
+
+The engines differ most in what they sync from and how much of the write side they handle. They move fast, so check each one's current docs before choosing.
+
+| Engine | Local database | Syncs from | Writes made offline |
+| --- | --- | --- | --- |
+| PowerSync | SQLite, through op-sqlite | Postgres, MongoDB, MySQL | Kept in an upload queue, sent through your API |
+| WatermelonDB | SQLite | Any backend that serves its pull and push endpoints | Kept as local changes, pushed to an endpoint you write |
+| Electric | None of its own: rows stream into your store or database | Postgres | Not handled: Electric only syncs reads, writes go through your API |
+| Zero | SQLite on React Native | Postgres | Rejected once the client gives up reconnecting, about a minute by default |
+
+Zero is a good example of where the line falls. It keeps a local copy and makes changes feel instant, but it's built for apps that are online almost all the time, and its docs say so. An app that has to accept changes on a plane needs an engine that queues writes for as long as it takes.
+
+## When two copies disagree
+
+Once two devices can change data offline, they can change the same record. Whatever your backend does when both changes arrive is your conflict strategy, even if you never chose one.
+
+<Diagram
+  name="data/offline-and-sync/when-copies-disagree"
+  alt="At the top, a grey server box: note 7, title Shopping, done no. Dashed arrows down to two orange boxes. Phone A, offline: title changed to Groceries. Phone B, offline: done changed to yes. A blue line: both come back online, B second. What does the server keep? Three rows. Last write wins, whole note, leads to a red box: title Shopping, done yes, A's new title is lost. Last write wins, per field, leads to an orange box: title Groceries, done yes, both changes kept. Both changed the title leads to a dashed red box: a rule on the server, the user, or a CRDT merging the text. Caption: send only the fields that changed, and decide up front what wins when the same field changed twice."
+/>
+
+- **Last write wins, whole record.** Each device sends the whole note, and the server keeps whichever arrived last. It's what you get by default, and it quietly loses edits to fields the last device never touched.
+- **Last write wins, per field.** Each device sends only the fields it changed. Most real conflicts disappear, because two people rarely change the same field at the same time. This is the right default for most apps.
+- **A rule on the server.** For fields where the order matters, like a stock count or a status that only moves forward, the backend decides. It can add up changes instead of replacing a number, or refuse a change that moves a status backwards.
+- **Ask the user.** For data where both versions matter, like a document edited on two devices, keep both and let the user pick. It costs more interface than it seems, so save it for data where losing either side would be worse.
+- **Merge automatically.** CRDTs, like Yjs and Automerge, are data types built so that changes made separately always merge into the same result on every device. They suit shared text and collaborative documents. For ordinary records, per-field updates get you most of the way with far less machinery.
+
+## Knowing whether you're online
+
+NetInfo reports two different things. `isConnected` says the phone has an active network, Wi-Fi or cellular. `isInternetReachable` says that network actually reaches the internet. On hotel Wi-Fi with a login page, the first is `true` and the second is `false`.
+
+Neither one tells you whether your server will answer. Use them to show an offline banner and to tell the cache when to try again, but don't skip saving a change because the phone looks online. Save every change to the device first, and let the queue find out whether the network works by trying.
+
+## Common pitfalls
+
+### A change made offline is gone after the app restarts
+
+The user adds a task without a network, closes the app, and the task is gone when they open it again. The mutation was paused in memory, or it was saved but had no function to run once restored. **Persist the query client, register each offline mutation with `setMutationDefaults` under its `mutationKey`, and call `resumePausedMutations` after the cache loads.**
+
+### The same item is created twice after the network comes back
+
+Two identical tasks appear on the server after a flaky connection. The first request arrived, its answer didn't, and the change was sent again. **Create the id on the device with a UUID, and have the server ignore a create whose id it has already stored.**
+
+### Queued changes fail when they're sent
+
+A list created offline and an item added to it are both queued, and the item is rejected because its list doesn't exist yet. Paused TanStack Query mutations without a scope are all sent at once. **Give mutations that depend on each other the same `scope.id`**, so they're sent in the order they were made.
+
+### An edit made on another device disappears
+
+A user changes a note's title on their tablet, then ticks it done on their phone, and the title change is undone. Each device sent the whole note, and the server kept the last one. **Send only the fields that changed**, and have the server update just those.
+
+### One bad change stops everything from syncing
+
+After one change is refused, nothing else reaches the server, and the queue grows. The backend answers the refused change with an error, so the sync engine keeps retrying it, and every change behind it waits. **Answer with success for changes the server refuses on purpose, and record why**, so the app can undo it and tell the user. Keep errors for failures a retry can fix.
+
+### The app says it's online but nothing loads
+
+On public Wi-Fi with a login page, requests hang and the app never shows its offline state. It checks `isConnected`, which is `true` as soon as the phone joins a network. **Check `isInternetReachable` for the offline banner**, and never let either value decide whether a change is saved.
+
+<WhatThisReplaced>
+
+For years the usual way to build an offline React Native app was Realm with MongoDB's Atlas Device Sync. MongoDB deprecated Device Sync in September 2024 and ended it on 30 September 2025. The Realm database lives on as open source, without the sync. Apps built on it moved to engines that sync from a database you already run, like PowerSync and Electric, or to SQLite with a sync protocol of their own. Before that, apps that used Redux kept offline changes in the store itself, as a queue of actions saved with the rest of the state.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Fetching and Caching" href="/docs/data/fetching-and-caching" description="The query cache, mutations, and connecting the cache to the network." />
+  <Card title="Storage" href="/docs/data/storage" description="SQLite, key-value stores and files, and what each one is for." />
+  <Card title="Three Places for Data" href="/docs/data" description="Memory, the device and a server, and which copy is the real one." />
+  <Card title="Where State Lives" href="/docs/rendering-and-state/where-state-lives" description="Component state, stores, and which one renders what." />
+</Cards>
+
+## Sources
+
+- [Mutations](https://tanstack.com/query/latest/docs/framework/react/guides/mutations), TanStack Query docs (persisting offline mutations, `setMutationDefaults`, `resumePausedMutations`, `scope`)
+- [Network Mode](https://tanstack.com/query/latest/docs/framework/react/guides/network-mode), TanStack Query docs (paused queries and mutations while offline)
+- [`@tanstack/query-core` source](https://github.com/TanStack/query/tree/main/packages/query-core/src), version 5.108.4 (paused mutations saved by default, resumed in parallel unless scoped, no `mutationFn` after restore without defaults, mutations don't retry by default)
+- [`@tanstack/react-query-persist-client` source](https://github.com/TanStack/query/tree/main/packages/react-query-persist-client/src), version 5.108.4 (`onSuccess` after the cache is restored)
+- [Writing data](https://docs.powersync.com/client-sdks/writing-data), PowerSync docs (local write, upload queue, `uploadData`, your backend applies changes)
+- [React Native and Expo](https://docs.powersync.com/client-sdks/reference/react-native-and-expo), PowerSync docs (op-sqlite, Expo Go adapter, `getNextCrudTransaction`)
+- [Backend sync](https://watermelondb.dev/docs/Sync/Backend), WatermelonDB docs (pull and push endpoints)
+- [Writes](https://electric-sql.com/docs/guides/writes), Electric docs (Electric syncs reads, writes go through your API)
+- [Offline](https://zero.rocicorp.dev/docs/offline) and [When to use Zero](https://zero.rocicorp.dev/docs/when-to-use), Zero docs (no offline writes)
+- [Atlas Device SDKs deprecation](https://www.mongodb.com/docs/atlas/device-sdks/deprecation/), MongoDB docs (end of life on 30 September 2025)
+- [react-native-netinfo](https://github.com/react-native-netinfo/react-native-netinfo), README (`isConnected`, `isInternetReachable`)
+- [Yjs](https://docs.yjs.dev/) and [Automerge](https://automerge.org/), CRDT libraries
+- [Crypto](https://docs.expo.dev/versions/latest/sdk/crypto/), Expo docs (`randomUUID`)
