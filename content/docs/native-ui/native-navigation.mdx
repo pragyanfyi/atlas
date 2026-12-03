@@ -2,3 +2,253 @@
 title: "Native Navigation"
 description: "Native stacks, tabs and headers, and who draws them."
 ---
+
+Native navigation means the platform's own navigation parts hold your screens: iOS and Android draw the stack, the header and the tab bar, and they run the push animation and the back gesture. Your JavaScript decides which screens exist and in what order. The platform decides how moving between them looks and feels.
+
+The alternative is a JavaScript navigator, which draws the same parts from React Native views. Both kinds use the same screen options and the same navigation calls, so the choice is easy to miss in code. Users notice it, though, because back swipes, titles and tab bars are the parts of an app they touch most.
+
+<Rule>Use the native stack and native tabs by default, and switch a navigator to its JavaScript version only when your design needs a transition or a bar the platform can't draw.</Rule>
+
+<HelpsToKnow>
+
+- [What Native Means](/docs/native-ui): the platform's control, a lookalike, or your own design, and why lookalikes fall behind.
+- [Expo Router](/docs/expo/expo-router): how files become screens, and where navigators are chosen.
+- [Threads](/docs/foundations/threads): the main thread and the JavaScript thread, and what runs on each.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Navigation is where users bring the most habit. They swipe back from the edge without looking, expect a title to shrink into the bar as they scroll, and know where the tab bar sits and how it answers a tap. The details differ between iOS and Android, and they change with each OS release.
+
+A JavaScript navigator has to rebuild every one of those details, and copy each new one as it arrives. A native navigator hands the work to the parts the platform already uses in its own apps:
+
+- **The gesture follows the finger.** The back swipe runs on the main thread, in the platform's code, so it keeps up even while your JavaScript is busy.
+- **New OS designs arrive for free.** When iOS 26 brought Liquid Glass, native headers and tab bars took the new look on the next build. JavaScript ones kept the old look.
+- **Platform features come with it.** Large titles, the search bar in the header, the long-press menu on the back button, and the tab bar that shrinks as you scroll are all part of the platform's version.
+
+## When you don't need this
+
+- **Your design is the point.** A shared-element transition, a custom tab bar shaped like your brand, or a screen change that isn't a push or a slide needs the JavaScript navigator. Native navigators only offer the animations the platform has.
+- **One look on every platform.** If iOS, Android and the web must look identical, a JavaScript navigator draws the same views everywhere.
+- **A screen with no navigation chrome.** A full-screen game or camera can hide the header and still sit in a native stack. That's a choice about one screen, not about the navigator.
+
+## How it works
+
+Navigation state lives in JavaScript. It's a list of routes for each navigator: which screens are in the stack, and which tab is selected. When it changes, the navigator turns it into views. A native navigator turns it into the platform's own containers. A JavaScript navigator turns it into React Native views it draws itself.
+
+<Diagram
+  name="native-ui/native-navigation/who-draws-each-part"
+  alt="A grid with two columns. The first, green: native navigators, Stack and native-tabs. The second, orange: JavaScript navigators, js-stack and js-tabs. Rows: the header is the platform's bar, with its title and back button, against React Native views laid out to look like a bar. The back swipe and the push are the platform's own gesture and animation, against a rebuild with Gesture Handler and animated views. The tab bar is the platform's tab bar, with its icons and labels, against React Native views you can style freely. Your screen is your components in both columns, in orange. A blue box below says: native, you get what the platform does, and only the options it offers. JavaScript, you can draw anything, and you rebuild what the platform did. Caption: green is drawn and run by iOS or Android, orange is drawn by React Native from your JavaScript."
+/>
+
+In Expo Router, `Stack` from `expo-router` is the native stack. It's built on `react-native-screens`, which puts each screen in a native container and hands the containers to `UINavigationController` on iOS and to fragments on Android. Your screen's content is still your components. Everything around it belongs to the platform.
+
+Native tabs from `expo-router/native-tabs` work the same way: each tab's screen sits in a native container, and the tab bar is the platform's own. The JavaScript versions are `expo-router/js-stack` and `expo-router/js-tabs`.
+
+```tsx title="app/_layout.tsx: the same layout, two navigators"
+import { Stack } from "expo-router"; // native: the platform draws the header and runs the push
+// import { Stack } from "expo-router/js-stack"; // JavaScript: React Native draws both
+
+export default function Layout() {
+  return <Stack />;
+}
+```
+
+Screens under the top of a stack stay mounted, the same as in the platform's own apps. Going back shows the previous screen as it was left, scroll position included. It also means a screen you can't see keeps its state, its subscriptions and its effects until it's popped.
+
+## Going back
+
+Going back is where native and JavaScript meet, and iOS and Android do it in a different order.
+
+<Diagram
+  name="native-ui/native-navigation/going-back"
+  alt="Two panels, each with a main thread lane and a JavaScript thread lane. Left, iOS, swipe from the edge: on the main thread, a green box, finger drags, the screen follows, points to a green box, screen is gone, nothing asked JS. An arrow goes down to the JavaScript thread: an orange box, onDismissed, JS state catches up. Below, a blue box: JS busy, the swipe still follows the finger. Right, Android, back gesture or button: on the main thread, a green box, back event from the system, with an arrow down to the JavaScript thread, an orange box, BackHandler calls goBack(), with an arrow back up to the main thread, a green box, the stack pops the screen. Below, a red dashed box: JS busy, back waits until JS is free. Caption: iOS acts first and tells JavaScript after. Android asks JavaScript first, then the stack moves."
+/>
+
+- **On iOS, the platform acts first.** The back swipe is `UINavigationController`'s own gesture. It follows the finger and finishes on the main thread, then tells JavaScript the screen is gone, and the navigation state catches up. On iOS 26 the swipe works from anywhere on the screen, as it does in the system apps, and the native stack does the same by default.
+- **On Android, JavaScript decides.** The back gesture or button arrives as an event that React Native passes to JavaScript through `BackHandler`. The navigator handles it by calling `goBack()`, and only then does the native stack pop the screen. If nothing handles it, the app closes, which is what users expect on the first screen.
+
+So a busy JavaScript thread affects the two platforms differently. On iOS the swipe still works and the state updates a moment later. On Android, back does nothing until JavaScript is free to handle it. [What a Render Costs](/docs/rendering-and-state/render-cost) covers keeping it free.
+
+Android's predictive back, where the previous screen peeks out as the user swipes, isn't played by the native stack inside the app yet. Check `react-native-screens` for where that stands before promising it.
+
+To stop someone leaving a screen, such as a form with unsaved changes, use `usePreventRemove`. On a native stack it also turns off the iOS swipe for that screen, because a swipe that already happened can't be taken back: the platform has to know in advance.
+
+```tsx title="app/compose.tsx: ask before discarding a draft"
+import { useNavigation, usePreventRemove } from "expo-router";
+
+const navigation = useNavigation();
+usePreventRemove(hasUnsavedChanges, ({ data }) => {
+  Alert.alert(
+    "Discard draft?",
+    "Your message hasn't been sent.",
+    [
+      { text: "Keep editing", style: "cancel" },
+      {
+        text: "Discard",
+        style: "destructive",
+        onPress: () => navigation.dispatch(data.action),
+      },
+    ],
+  );
+});
+```
+
+## The header
+
+A native stack's header is the platform's bar: `UINavigationBar` on iOS and a toolbar on Android. You describe it with components inside the screen, or inside its `Stack.Screen` in the layout, and the platform draws it.
+
+```tsx title="app/(inbox)/index.tsx: a large title and a search bar"
+import { Stack } from "expo-router";
+
+export default function Inbox() {
+  return (
+    <>
+      <Stack.Title large>Inbox</Stack.Title>
+      <Stack.SearchBar
+        placeholder="Search mail"
+        onChangeText={(e) => setQuery(e.nativeEvent.text)}
+      />
+      <FlatList
+        contentInsetAdjustmentBehavior="automatic"
+        data={messages}
+        renderItem={renderMessage}
+      />
+    </>
+  );
+}
+```
+
+`large` is iOS only; Android shows the regular title. On iOS 26 you can move the search bar to the bottom toolbar, where Apple's own apps put it, by adding `<Stack.Toolbar.SearchBarSlot />` inside a `<Stack.Toolbar>`. The same settings also exist as screen options (`headerLargeTitleEnabled`, `headerSearchBarOptions`), which you'll meet in older code.
+
+Some header features need the screen's content to help:
+
+- **Large titles and the search bar watch a scroll view.** The large title shrinks into the bar as the first scroll view on the screen scrolls. It has to be the screen's first child and fill the screen, with `contentInsetAdjustmentBehavior="automatic"` so the content starts below the bar.
+- **On iOS 26, the header is see-through.** With Liquid Glass, content scrolls under the bar and shows through it, so the header is transparent by default there unless you give it a background. Content that doesn't use automatic insets starts under the bar.
+
+There are three ways to put your own content in a header, and they keep different amounts of the platform's behaviour:
+
+| Option | What it is | What you keep |
+| --- | --- | --- |
+| `headerTitle`, `headerLeft`, `headerRight` | Your React Native view, placed inside the platform's bar | The bar, its animation, the back button and the swipe |
+| Header items (`Stack.Toolbar`) | The platform's own bar buttons and menus, described from JavaScript | All of it, including how iOS 26 groups buttons into glass |
+| `header` | A whole header you draw, placed above the screen | Only the swipe. No large title, no search bar, and the header slides with the screen instead of staying put |
+
+`Stack.Toolbar` is new and still changing, so check the current docs for which items each platform supports. A custom `header` is a lookalike of the bar, with the costs [What Native Means](/docs/native-ui) describes. If you need it, it's usually a sign that screen wants `js-stack`, or no header at all.
+
+## Tabs
+
+Native tabs put the platform's tab bar at the bottom: `UITabBarController` on iOS and Material's bottom navigation on Android. You list the tabs, and each one points at a route.
+
+```tsx title="app/(tabs)/_layout.tsx"
+import { NativeTabs } from "expo-router/native-tabs";
+
+export default function TabsLayout() {
+  return (
+    <NativeTabs>
+      <NativeTabs.Trigger name="index">
+        <NativeTabs.Trigger.Icon sf="house" md="home" />
+        <NativeTabs.Trigger.Label>Home</NativeTabs.Trigger.Label>
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="search" role="search">
+        <NativeTabs.Trigger.Icon sf="magnifyingglass" md="search" />
+      </NativeTabs.Trigger>
+    </NativeTabs>
+  );
+}
+```
+
+Icons come from the platform: SF Symbols on iOS and Material icons or drawables on Android, or an image you supply. On iOS 26 the bar gets Liquid Glass, can shrink while the user scrolls, and can show search as a separate tab, the way Apple's own apps do.
+
+The limits are the platform's limits:
+
+- **At most five tabs on Android.** Material's bottom navigation can't hold more, and the app throws if you try.
+- **Little styling.** You can set icons, labels, badges and some colours. On iOS 26, the background options do nothing, because the system draws the glass.
+- **No native tabs inside native tabs.** You can put JavaScript tabs inside a native tab, or a stack, but not a second native tab bar.
+- **Hiding a tab resets them.** Adding or removing a tab while the app runs remounts the navigator and loses each tab's state.
+- **Every tab is mounted at the start.** Native tabs render all their screens up front, so keep each tab's first render light.
+
+JavaScript tabs from `expo-router/js-tabs` lift all of these limits, because the tab bar is your views. They also lose what came with the platform's bar: the glass, the shrinking, and the system's handling of large text sizes in the bar.
+
+## Stacks inside tabs
+
+Most apps put a stack inside each tab, so each tab keeps its own history. Each navigator draws its own chrome, so the order you nest them decides what the user sees.
+
+```text title="One stack per tab"
+app/
+  (tabs)/
+    _layout.tsx        NativeTabs
+    (home)/
+      _layout.tsx      Stack: the header for home's screens
+      index.tsx
+      [id].tsx
+    (search)/
+      _layout.tsx      Stack: the header for search's screens
+      index.tsx
+```
+
+- **Stack inside tabs:** the tab bar stays visible as you push screens in a tab. Native tabs have no header of their own, so each tab's stack draws it.
+- **Tabs inside a stack:** pushing a screen covers the tab bar, which suits a detail screen that should fill the screen. Hide the outer stack's header on the tabs screen, or you get two.
+
+## Common pitfalls
+
+### Two headers, one above the other
+
+A screen shows two bars, often with two titles. A stack inside another stack, or inside JavaScript tabs that draw a header, each draws its own. **Set `headerShown: false` on the outer navigator's screen that holds the inner one**, so only the innermost stack draws a header.
+
+### The large title doesn't shrink
+
+The large title stays big when you scroll, or the content scrolls behind it. The native header only watches the first scroll view on the screen. **Make the `ScrollView` or `FlatList` the screen's first child, let it fill the screen, and set `contentInsetAdjustmentBehavior="automatic"`.** If a wrapper view has to sit outside it, give the wrapper `collapsable={false}`.
+
+### Content starts under the header on iOS 26
+
+After building with Xcode 26, the top of each screen is hidden behind the header. The native header became transparent by default so content can show through the glass. **Use `contentInsetAdjustmentBehavior="automatic"` on scroll views, and `useHeaderHeight()` from `expo-router/react-navigation` to pad screens that don't scroll.**
+
+### Back does nothing for a moment on Android
+
+On Android, pressing back while a screen is loading does nothing, then the screen pops late. The back event waits for JavaScript, which was busy. **Move the heavy work off the JavaScript thread or split it up**, as [What a Render Costs](/docs/rendering-and-state/render-cost) describes. On iOS, the same work doesn't block the swipe, so test back on Android.
+
+### A hidden screen keeps working
+
+A screen you left still polls the server, plays a sound or reacts to events. Screens under the top of a stack, and inactive tabs, stay mounted. **Start and stop that work with `useFocusEffect`**, which runs when the screen comes into view and cleans up when it leaves.
+
+```tsx title="Work that runs only while the screen is visible"
+import { useFocusEffect } from "expo-router";
+
+useFocusEffect(
+  useCallback(() => {
+    const id = setInterval(refresh, 10_000);
+    return () => clearInterval(id);
+  }, [refresh]),
+);
+```
+
+### Unsaved changes are lost on a swipe back
+
+A user swipes back from a form and loses what they typed, even though the back button asks first. Code that watches for the back button doesn't see the iOS swipe, which never asks JavaScript. **Use `usePreventRemove`**, which also stops the native swipe for that screen.
+
+### The app crashes when you add a sixth tab on Android
+
+The app works on iOS and throws on Android when a sixth tab is added. Material's bottom navigation holds at most five. **Keep native tabs to five, and move the rest into a screen inside one of them.**
+
+## Related
+
+<Cards>
+  <Card title="Expo Router" href="/docs/expo/expo-router" description="Files become routes, and where navigators are chosen." />
+  <Card title="What Native Means" href="/docs/native-ui" description="The platform's control, a lookalike, or your own design." />
+  <Card title="Gestures" href="/docs/rendering-and-state/gestures" description="Why a gesture has to run on the main thread to follow the finger." />
+  <Card title="Threads" href="/docs/foundations/threads" description="The main thread and the JavaScript thread, and what runs on each." />
+</Cards>
+
+## Sources
+
+- [Stack](https://docs.expo.dev/router/advanced/stack/), [Stack API reference](https://docs.expo.dev/versions/latest/sdk/router/stack/), [Native tabs](https://docs.expo.dev/router/advanced/native-tabs/) and [Stack toolbar](https://docs.expo.dev/router/advanced/stack-toolbar/), Expo docs
+- [expo-router 58.0.34](https://www.npmjs.com/package/expo-router), npm (screen options and their platform notes, `freezeOnBlur` off in the native stack, `Stack.Title` and `Stack.SearchBar`, `usePreventRemove` setting `preventNativeDismiss`, `BackHandler` calling `goBack()`)
+- [Native Stack Navigator](https://reactnavigation.org/docs/native-stack-navigator/) and [Stack Navigator](https://reactnavigation.org/docs/stack-navigator/), React Navigation (what each kind is built on, and what a custom header loses)
+- [Preventing going back](https://reactnavigation.org/docs/preventing-going-back/), React Navigation
+- [react-native-screens](https://github.com/software-mansion/react-native-screens), Software Mansion (the native stack and tabs; Android tabs capped at the bottom navigation's item count)
+- [Predictive back in react-native-screens](https://github.com/software-mansion/react-native-screens/discussions/2540), GitHub discussion
+- [BackHandler](https://reactnative.dev/docs/backhandler), React Native docs
+- [UINavigationController](https://developer.apple.com/documentation/uikit/uinavigationcontroller) and [UITabBarController](https://developer.apple.com/documentation/uikit/uitabbarcontroller), Apple Developer documentation
+- [Navigation bar](https://m3.material.io/components/navigation-bar/guidelines), Material Design 3 (three to five destinations)
