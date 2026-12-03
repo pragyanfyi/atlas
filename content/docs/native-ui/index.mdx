@@ -2,3 +2,161 @@
 title: "What Native Means"
 description: "What makes an app feel native, and why users notice when it doesn't."
 ---
+
+In React Native, every view on screen is already a real platform view, so "native" here isn't about how the views are made. It's about behaviour: whether your app does what the platform's own apps do, in the hundreds of small details users have learned from every other app on their phone. The way back swipes, a list bounces, a menu opens, or text grows when they've asked for bigger text.
+
+Users rarely name these details. They notice when one is missing, and they describe it as "something feels off" or "it feels like a website". This section is about getting those details right, mostly by letting the platform draw the parts it already knows how to draw.
+
+<Rule>An app feels native when it behaves like the platform's own apps, so use the platform's own controls wherever users expect the platform's behaviour, and only rebuild one when you're ready to keep it in step with every change the platform makes.</Rule>
+
+<HelpsToKnow>
+
+- [What Is React Native](/docs/foundations/what-is-react-native): which parts are shared across platforms, and which are drawn by each one.
+- [Host Components](/docs/foundations/host-components): how a `<View>` becomes a real native view.
+- [Gestures](/docs/rendering-and-state/gestures): why a gesture has to be handled on the main thread to follow the finger.
+
+</HelpsToKnow>
+
+## Why users notice
+
+People don't learn how to use your app. They bring what they learned from the system apps and every other app they use, and they expect it to work the same way.
+
+- **Habits are physical.** Swiping from the left edge to go back on iOS, or from either edge on Android, is something users' thumbs do without thinking. When it does nothing, it feels like the app ignored them.
+- **The platform sets the standard, not you.** Users compare your sheet with every other sheet they've opened that day. A small difference in how it drags or snaps reads as a bug, even if your version is carefully made.
+- **Some users depend on it.** People who use a screen reader, larger text or reduced motion rely on every app following the same system settings. For them, a missing detail isn't a matter of polish, it's a screen they can't use.
+- **The platform keeps changing.** iOS and Android change how their controls look and behave every year or two. Users see the new versions in other apps first, so anything that stays the same starts to look old.
+
+## When you don't need this
+
+Not every app should look like the system. It's a spectrum, not a test you pass.
+
+- **Games, drawing tools and media apps** draw most of their screen themselves, and users expect that.
+- **A strong brand design** can use its own colours, shapes and type everywhere and still feel right, as long as it keeps the platform's *behaviour*: back goes back, lists scroll the platform's way, text scales.
+- **Internal tools and prototypes** used by a few people on one platform can skip most of this.
+
+What you can almost never skip is the behaviour users rely on without looking: going back, scrolling, text size and screen readers.
+
+## What users notice
+
+These are the details users meet in almost every app, and how each platform does them.
+
+| | iOS | Android |
+| --- | --- | --- |
+| Going back | Swipe from the left edge, and the screen follows the finger | The system back gesture from either edge, or the back button |
+| Scrolling past the end | The content bounces past the edge and springs back | The content stretches, on Android 12 and later |
+| Titles | A large title that shrinks into the bar as you scroll | A title in the top app bar |
+| Pressing something | It dims or highlights while your finger is down | A ripple spreads from where you touched |
+| Long press | A menu, with the item lifted and the rest blurred | A menu or a selection mode |
+| Sheets | Slide up, stop at set heights, swipe down to close | Slide up from the bottom, swipe down to close |
+| Text | The system font, sized by the user's Dynamic Type setting | The system font, sized by the user's font size setting |
+| Choosing a date | A calendar or wheels that tick under the finger | A calendar in a dialog |
+
+[Platform Differences](/docs/native-ui/platform-differences) covers which of these to keep different on each platform, and how to split the code when you do.
+
+## Three ways to build a piece of UI
+
+Every control on your screen is built one of three ways, and the way you pick decides who keeps its behaviour right.
+
+<Diagram
+  name="native-ui/index/three-ways-to-build"
+  alt="Three columns. The first, a green box: the platform's own control, for example a native stack, native tabs, system menus and sheets, a date picker. Below it, green: behaviour is the platform's, kept up to date for you. Grey: you control only what it lets you set. The second, an orange box: a lookalike of a platform control, a tab bar, sheet or switch rebuilt from views to look like the system's. Below it, red: behaviour is only what you rebuilt. Red, dashed: users compare it with the real one in every other app. The third, an orange box: your own design, cards, buttons, a feed, a brand screen, nothing the system has. Below it, orange: behaviour is yours, with no real one to compare. Grey: it still owes the system text size and screen readers. A blue box below says: use the platform's control wherever users expect the platform's behaviour, and draw your own where your design is the point, not a copy of the system's. Caption: green is drawn and kept up by the platform, orange is drawn by your code, red is where users notice."
+/>
+
+- **The platform's own control.** The platform draws it and runs it. React Native's `<Switch>` is the real iOS or Android switch, and Expo Router's `Stack` hands each screen to the platform's own navigation. Libraries add more: native tabs, native menus, native sheets. You get every gesture, animation and system setting, and you can only change what the control lets you change.
+- **A lookalike.** A tab bar, sheet or switch rebuilt from `<View>`, `<Text>` and `<Pressable>` so it looks like the platform's. It looks right in a screenshot. Its behaviour is only what someone rebuilt: the drag, the snap, what a screen reader says, how it looks after the next OS update.
+- **Your own design.** A card, a feed item, a branded button, anything the platform doesn't have a version of. There's nothing for users to compare it with, so it can look however you like. It still has to work with the system's text size and screen readers.
+
+The risky one is the middle. Your own design is free to be different, and the platform's control is the platform's job. A lookalike asks users to compare it with the real thing, and it loses as soon as they find one detail that isn't there.
+
+When you need something no React Native control offers, you can still use the platform's version: [SwiftUI and Compose](/docs/native-ui/swiftui-and-compose) covers drawing a piece of your screen with the platform's own UI framework.
+
+## Why the platform's version keeps up
+
+A lookalike can match the real control on the day you build it. What it can't do is change when the platform does.
+
+<Diagram
+  name="native-ui/index/a-lookalike-falls-behind"
+  alt="A timeline with four moments: you ship it, a screen reader user opens it, a user turns up the text size, iOS 26 arrives with Liquid Glass. Two swimlanes run under it. Platform's tab bar: matches the other apps, then reads Tab, 2 of 4, selected, then a long press shows the label enlarged, then gets the new look on your next build, all green. Lookalike tab bar: matches the other apps in orange, then reads Button or nothing until you add roles, then its labels grow until they're cut off, then keeps the old look and is now out of place, all red and dashed. A blue box below says: the platform updates its own controls for every user, with no work from you. A lookalike stays the way it was the day you built it, until you change it. Caption: green comes from the platform, red is work a lookalike leaves to you, each time the platform moves."
+/>
+
+Two examples show how this plays out:
+
+- **Liquid Glass on iOS 26.** Apple redesigned its controls with a translucent material called Liquid Glass. Apps built with Xcode 26 got the new look in their navigation bars, tab bars and sheets without changing a line of code, and React Native apps using native stacks and tabs got it the same way. Tab bars and headers drawn from views kept the old look, next to system apps that no longer had it. Apple offered a temporary setting to keep the old look while apps adjusted, and said it goes away with a later SDK, so check Apple's current docs for where that stands.
+- **Larger text in a tab bar.** A tab bar has no room for bigger labels, so when an iOS user picks one of the largest text sizes, the system's tab bar keeps its labels the same size and shows an enlarged copy of a label while the user presses and holds it. A lookalike tab bar made of `<Text>` scales its labels with the setting instead, until they no longer fit.
+
+The same is true of smaller changes users never read about: a new accessibility setting, a new way to dismiss a sheet, a different haptic. The platform's control picks them up. A lookalike needs someone to notice and rebuild each one.
+
+This is also the cost of the platform's control: it changes when the platform decides, and sometimes that breaks your layout. Build with each new Xcode and Android SDK early, and look through every screen before your users do.
+
+## Native also means responsive
+
+A platform control can still feel wrong if the screen behind it stalls. Users notice a swipe that lags the finger, or a list that stutters, before they notice a wrong shade of grey.
+
+React Native keeps gestures and animations smooth by running them on the main thread, away from your JavaScript. [Gestures](/docs/rendering-and-state/gestures) and [Animations](/docs/rendering-and-state/animations) cover how, and [What a Render Costs](/docs/rendering-and-state/render-cost) covers keeping the JavaScript thread free.
+
+## Where each part is covered
+
+| Page | What it covers |
+| --- | --- |
+| [Native Navigation](/docs/native-ui/native-navigation) | Native stacks, tabs and headers, and who draws them. |
+| [Sheets, Modals and Menus](/docs/native-ui/sheets-modals-and-menus) | Using the platform's own versions instead of lookalikes. |
+| [Platform Differences](/docs/native-ui/platform-differences) | When iOS and Android should differ, and how to split code cleanly. |
+| [SwiftUI and Compose](/docs/native-ui/swiftui-and-compose) | Using the platform UI frameworks from React Native. |
+| [Images and Icons](/docs/native-ui/images-and-icons) | Decoding, caching and system icons. |
+| [Accessibility](/docs/native-ui/accessibility) | Screen readers, Dynamic Type and Bold Text. |
+
+## Common pitfalls
+
+### The app feels off, and nobody can say why
+
+Testers say the app feels "not quite right" or "like a web app", but every screen matches the design. The difference is in behaviour, which designs and screenshots don't show. **Use your app and a system app, like Settings, side by side, and try the same thing in each**: go back, scroll past the end, long press, open a sheet, turn up the text size. Each difference you find is one a user will feel.
+
+### Buttons don't react when pressed
+
+You press a button and nothing changes until the next screen appears, so the tap feels missed. `<Pressable>` shows no feedback of its own, unlike the platform's buttons. **Give every pressable thing a pressed state**: a style from the `pressed` value, and `android_ripple` on Android for the ripple users expect there.
+
+```tsx title="A pressed state on each platform"
+<Pressable
+  android_ripple={{ color: "rgba(0, 0, 0, 0.1)" }}
+  style={({ pressed }) => [styles.row, pressed && Platform.OS === "ios" && styles.rowPressed]}
+>
+  <Text>Notifications</Text>
+</Pressable>
+```
+
+### Text is cut off for some users
+
+The app looks fine on your phone, but some users see labels cut off or overlapping. They've turned up the system text size, and React Native scales text with it by default, but your containers have fixed heights. **Let text containers grow with their text, and test at the largest text size.** [Accessibility](/docs/native-ui/accessibility) covers how.
+
+### The look changed after an SDK update
+
+After building with a new Xcode or Android SDK, headers, tab bars or sheets look different, and content you put in them no longer fits. Native controls take the new platform design as soon as you build against the new SDK. Teams moving to native stacks met this with iOS 26, where a logo that had always been too tall for the bar was suddenly cut off. **Build with each new SDK as soon as it's out, look through every screen, and keep custom content inside the sizes the platform documents.**
+
+<WhatThisReplaced>
+
+Early React Native navigation was mostly drawn in JavaScript. The first versions of React Navigation built the stack from ordinary views and tracked the back swipe in JavaScript, so on [the bridge](/docs/history/the-bridge) each finger movement became a message, and the screen fell behind the finger whenever the JavaScript thread was busy. `react-native-screens` moved each screen into a real native container, and its native stack hands screens to `UINavigationController` on iOS and to fragments on Android. It became part of React Navigation as `@react-navigation/native-stack` in version 6, and it's what Expo Router's `Stack` is built on. React Navigation 8 went further and made native bottom tabs the default, so tab bars match the platform's design too.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Host Components" href="/docs/foundations/host-components" description="How each React Native component becomes a real native view." />
+  <Card title="Expo Router" href="/docs/expo/expo-router" description="Files become routes, and which navigators the platform draws." />
+  <Card title="Gestures" href="/docs/rendering-and-state/gestures" description="Why a gesture has to run on the main thread to follow the finger." />
+  <Card title="Accessibility" href="/docs/native-ui/accessibility" description="Screen readers, Dynamic Type and Bold Text." />
+</Cards>
+
+## Sources
+
+- [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines), Apple
+- [Material Design 3](https://m3.material.io), Google
+- [Adopting Liquid Glass](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass), Apple Developer documentation
+- [UIDesignRequiresCompatibility](https://developer.apple.com/documentation/bundleresources/information-property-list/uidesignrequirescompatibility), Apple Developer documentation (the temporary setting to keep the old design)
+- [UILargeContentViewerInteraction](https://developer.apple.com/documentation/uikit/uilargecontentviewerinteraction), Apple Developer documentation (the enlarged label in tab bars and toolbars)
+- [Behavior changes: all apps, Android 12](https://developer.android.com/about/versions/12/behavior-changes-all), Android Developers (stretch overscroll)
+- [Pressable](https://reactnative.dev/docs/pressable), React Native docs (`android_ripple`, the `pressed` style)
+- [Native stack navigator README](https://unpkg.com/react-native-screens@4.10.0/native-stack/README.md), react-native-screens (moved to `@react-navigation/native-stack` in v6, built on `UINavigationController` and fragments)
+- [Upgrading from 7.x](https://reactnavigation.org/docs/8.x/upgrading-from-7.x/), React Navigation (native bottom tabs by default, Liquid Glass on iOS 26)
+- [Native tabs](https://docs.expo.dev/router/advanced/native-tabs/), Expo docs
+- [Migrating to native stack navigation, with a surprise from iOS 26](https://thoughtbot.com/blog/migrating-to-native-stack-navigation-with-a-surprise-from-ios-26), thoughtbot
