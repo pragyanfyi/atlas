@@ -2,3 +2,236 @@
 title: "Background Work"
 description: "What iOS and Android actually let you do when the app isn't open."
 ---
+
+Background work is code your app runs while it isn't on screen: finishing a save after the user leaves, fetching new data before they come back, or reacting to a message from your server. Neither iOS nor Android lets an app simply keep running. Each offers a few specific ways in, each built for one kind of job, each with its own time limit. For most of them, the system picks the moment.
+
+That makes background work different from everything else in your app. You don't call it and wait for it. You ask for it, and the system runs it when the battery, the network and the user's habits allow, which can be much later than you asked, or not at all.
+
+<Rule>The system, not your app, decides when background code runs and how long it gets, so pick the way in that's built for your job, and write every task so it can be stopped at any moment and run again later.</Rule>
+
+<HelpsToKnow>
+
+- [Three Places for Data](/docs/data): what the system does to an app that leaves the screen.
+- [Offline and Sync](/docs/data/offline-and-sync): the queue of changes that waits on the device.
+- [Threads](/docs/foundations/threads): the JavaScript thread, and why it stops when the app is suspended.
+
+</HelpsToKnow>
+
+## Why it exists
+
+A phone runs on a battery, and an app that kept running after the user left would drain it. So both systems stop apps soon after they leave the screen. On iOS the app is suspended within seconds. On Android the process stays around for a while, but the system can kill it whenever it needs the memory. [Three Places for Data](/docs/data#what-a-phone-does-to-each) covers what that does to your data.
+
+Some work still can't wait for the user to come back. A photo upload has to finish. A messaging app should have new messages ready when it opens. A change made offline should reach the server once the network returns. Background work is the set of narrow doors each system leaves open for jobs like these.
+
+The doors have been getting narrower for years. Android once let apps run services in the background for as long as they liked, and phones paid for it in battery life. Android 6 added Doze, Android 8 limited background services, Android 9 sorted apps into standby buckets by how often they're used, and Android 14 made every foreground service declare what it's for. iOS started strict and added narrow, specific ways in over time. What's left is what this page covers.
+
+## When you don't need this
+
+- **Data that only matters while the user looks at it.** Fetch it again when the app comes back to the foreground. A [query cache connected to the phone](/docs/data/fetching-and-caching#connecting-the-cache-to-the-phone) does this for you, and it's more reliable than any schedule.
+- **Changes waiting to be sent.** A [queue saved on the device](/docs/data/offline-and-sync#the-queue-on-the-device) sends them the next time the app opens with a network. A background task can send them sooner, but nothing should depend on it.
+- **Showing a notification.** A regular push notification is shown by the system, and none of your code runs. Only a data-only push wakes your app.
+
+## How it works
+
+### Five ways in
+
+Each way in is built for one kind of job. They differ in who decides when the code starts, and how long it gets once it does.
+
+<Diagram
+  name="data/background-work/ways-to-run"
+  alt="An orange bar at the top: your app on screen. Arrows labelled the user leaves go down to five columns. Each has a box for the job, how long it gets, and who decides when it starts. Finish what you started: seconds, then suspended; you, at the moment you leave. Run later, now and then: seconds to minutes; the system. Your server has news: about 30 seconds; the system, after your push. A job the user started and watches: as long as it shows progress; the user, who can stop it. A grey box, a transfer handed to the system: until it's done, your app asleep; the system, your code isn't running. A blue box says: each way has its own limit, and only the first and fourth start when you want. The rest run when the system decides, if at all. Caption: orange is code you start, green is the time it gets, grey is the system deciding."
+/>
+
+| Job | iOS | Android | From React Native |
+| --- | --- | --- | --- |
+| Finish a save or a request after the user leaves | `beginBackgroundTask`: a little extra time before the app is suspended, set by the system | The process keeps running until the system needs the memory. Work that must finish goes to WorkManager | A small native module, or a library that wraps these |
+| Fetch or tidy up now and then | `BGAppRefreshTask`, up to 30 seconds, or `BGProcessingTask`, minutes, only while the phone is idle | WorkManager, at least 15 minutes between runs | `expo-background-task` |
+| React to news from your server | A background push: up to 30 seconds, no more than two or three an hour | An FCM data message | `expo-notifications` with a background task |
+| A long job the user started | `BGContinuedProcessingTask` (iOS 26), with progress shown in a Live Activity | A foreground service, with a notification the user can see | A native module |
+| Upload or download a file | A background `URLSession`, run by the system in another process | WorkManager, or a user-initiated data transfer job (Android 14) | `expo-file-system` upload and download tasks, background on iOS only |
+
+A few kinds of app get to keep running for as long as they're doing their job: playing audio, tracking location for navigation or a workout, and taking calls. Each is a declared background mode on iOS and a foreground service type on Android, and the stores check that your app really does what it declares. `expo-audio` and `expo-location` set these up for their own features. They aren't a way to keep other code alive.
+
+### How JavaScript runs with no screen
+
+When the system wakes your app for a task, there may be no app to wake. If the process was killed, the system starts it again in the background, with no window and no screen.
+
+<Diagram
+  name="data/background-work/a-task-with-no-screen"
+  alt="Six numbered steps. 1, grey: system picks a moment. 2, green: app process starts, no screen. 3, orange: JavaScript bundle loads, no components. 4, orange: task found by its name. 5, orange: your function runs, fetch, save to the device. 6, grey: returns success or failure, the app is suspended again. Two dashed red boxes: a task defined inside a component isn't registered yet at step 4, so nothing runs; the system can stop the process at any step, with no warning. A blue box says: define tasks at the top of a module that the app's entry file imports. Save as you go, so a stopped task can start over next time. Caption: no screen is drawn, only the code your entry file imports runs, plus your task."
+/>
+
+React Native starts a JavaScript runtime and loads your whole bundle, the same one the app always loads. Every module your entry file imports runs, but no component mounts, because there's nothing to render into. `expo-task-manager` then looks up the task by the name it was given and calls its function.
+
+Two things follow from that:
+
+- **A task must be defined when the bundle loads.** `TaskManager.defineTask` has to run at the top level of a module the entry file imports. A task defined inside a component or a hook is never defined in a launch with no screen, so the system wakes the app and nothing runs.
+- **There's no UI state to lean on.** Stores that fill up when a screen mounts are empty, and React context doesn't exist. Read what the task needs from [storage on the device](/docs/data/storage), and write its result back there, where screens will find it on the next launch.
+
+If the app was only suspended, not killed, it resumes, and the task runs in the runtime that's already there, alongside the mounted screens. Write the task so it works either way.
+
+### What decides when a task runs
+
+A scheduled task asks for a minimum gap between runs, never a time. The system treats that gap as the earliest a task may run again, and then weighs everything else it knows.
+
+<Diagram
+  name="data/background-work/when-a-task-runs"
+  alt="Six boxes under the label what the system checks before it runs your task: network connected; battery, or plugged in; phone idle (iOS); how often the user opens the app; Low Power Mode, Battery Saver; and, in red, swiped away (iOS), force stopped (Android). Below, two lanes for one day. Asked: a tick every 15 minutes. Ran: one circle in the morning, one in the evening, and three at night while charging. A blue box says: a schedule is a request, not a promise. Show fresh data when the app opens, and treat every background run as a bonus. Caption: grey is what the system weighs, red stops your tasks until the user opens the app again."
+/>
+
+- **The network and the battery.** `expo-background-task` asks for a network connection on both systems, and a task waits until there is one. A low battery delays it too.
+- **Whether the phone is in use (iOS).** `expo-background-task` uses a `BGProcessingTask`, and Apple runs those only while the phone is idle. In practice that's often at night, on the charger.
+- **How the app is used.** Android sorts apps into standby buckets by how recently and how often they're opened. An app in the rare bucket gets about 10 minutes of background work a day and no network for it. While the phone sits unused, Doze holds all background work until short maintenance windows that come further and further apart. iOS also weighs how often the app is used, though Apple doesn't publish how.
+- **The user's settings.** Low Power Mode on iOS turns off Background App Refresh for every app, and users can turn it off per app in Settings. On Android, Battery Saver and the maker's own battery settings can hold background work back.
+
+## Scheduled tasks with Expo
+
+`expo-background-task` runs one piece of JavaScript now and then, on `BGTaskScheduler` on iOS and WorkManager on Android. It needs a [development build](/docs/expo/expo-go-and-development-builds): Expo Go can't run tasks in the background. Prebuild adds the iOS background mode and task identifier it needs.
+
+Define the task in its own module, at the top level:
+
+```ts title="tasks/refresh-inbox.ts"
+import * as BackgroundTask from "expo-background-task";
+import * as TaskManager from "expo-task-manager";
+
+export const REFRESH_INBOX = "refresh-inbox";
+
+// runs when this file is imported, before any component mounts
+TaskManager.defineTask(REFRESH_INBOX, async () => {
+  try {
+    const messages = await api.getInbox();
+    await saveInbox(messages); // to storage on the device, for the next launch
+    return BackgroundTask.BackgroundTaskResult.Success;
+  } catch {
+    return BackgroundTask.BackgroundTaskResult.Failed;
+  }
+});
+
+export async function registerRefreshInbox() {
+  const status = await BackgroundTask.getStatusAsync();
+  if (status !== BackgroundTask.BackgroundTaskStatus.Available) return;
+  if (await TaskManager.isTaskRegisteredAsync(REFRESH_INBOX)) return;
+  await BackgroundTask.registerTaskAsync(REFRESH_INBOX, { minimumInterval: 60 }); // minutes
+}
+```
+
+Then import it from the root layout, so the task is defined in every launch, with a screen or without one:
+
+```tsx title="app/_layout.tsx"
+import { Stack } from "expo-router";
+import { useEffect } from "react";
+import { registerRefreshInbox } from "../tasks/refresh-inbox";
+
+export default function RootLayout() {
+  useEffect(() => {
+    registerRefreshInbox();
+  }, []);
+  return <Stack />;
+}
+```
+
+A few details that matter:
+
+- **`minimumInterval` is in minutes.** The default is 12 hours and the lowest is 15 minutes. It's the shortest gap the system may leave, not a timer, and iOS often ignores short ones.
+- **All tasks share one schedule.** Every task registered with `expo-background-task` runs from the same native worker, and the interval of the last one registered wins. Put related work in one task, or accept the shortest gap for all of them.
+- **A task should finish in seconds.** iOS can give a processing task minutes, but it can stop the app at any time, and Android interrupts work that runs past about 10 minutes. Fetch, save, return.
+
+## Finishing an upload after the user leaves
+
+An upload made with `fetch` runs inside your app. When the app is suspended, it stops. A background transfer hands the upload to the system instead, which carries on with your app asleep.
+
+`expo-file-system` upload and download tasks do this on iOS, where they use a background `URLSession` by default:
+
+```ts title="upload-photo.ts"
+import { File, Paths, UploadType } from "expo-file-system";
+
+const photo = new File(Paths.document, "photo.jpg");
+const task = photo.createUploadTask("https://api.example.com/photos", {
+  uploadType: UploadType.MULTIPART,
+  sessionType: "background", // iOS: the system carries on while the app is suspended
+});
+const result = await task.uploadAsync();
+```
+
+The transfer survives the app being suspended, and even killed by the system. Your JavaScript doesn't. If the app is killed, the `uploadAsync` promise and its progress callbacks are gone, and nothing calls them when the upload finishes. So save which uploads you started, and when the app opens, ask your server which of them arrived.
+
+On Android, `expo-file-system` runs the transfer inside your app's process, so it lasts only as long as the process does. An upload that has to finish there needs WorkManager or a foreground service, from a native module or a library that provides one.
+
+## Force quit, swipe away and force stop
+
+Users close apps by swiping them away out of habit. What that does to background work depends on the system.
+
+| | iOS: swiped away in the app switcher | Android: swiped away from recents | Android: Force stop in Settings |
+| --- | --- | --- | --- |
+| Scheduled tasks | Stop until the user opens the app | Keep running on most phones, though some makers stop them | Stop until the user opens the app |
+| Background pushes | Not delivered to your code | Delivered | Not delivered |
+| Background transfers | Cancelled | Not applicable | Not applicable |
+
+On iOS, swiping an app away tells the system the user wants it gone, and the system takes that literally: no tasks, no background pushes, no transfers, until the user opens the app again. On Android, swiping away only removes the app from the list. Force stop is the strong version: the app stays stopped until the user opens it, and since Android 15 the system also cancels its pending alarms.
+
+There's no way around any of this, and there shouldn't be. Make sure the next launch catches up on whatever the background work would have done.
+
+## Testing background tasks
+
+- **Use a real iPhone.** The iOS Simulator doesn't run `BGTaskScheduler` tasks at all.
+- **Trigger the task yourself.** `BackgroundTask.triggerTaskWorkerForTestingAsync()` runs the registered tasks at once, in a development build. It does nothing in a release build.
+- **Put the app in a strict bucket on Android.** `adb shell am set-standby-bucket <your.package> rare` shows how the app behaves for someone who rarely opens it.
+- **Log real runs.** Write a timestamp to storage each time the task runs, in a release build, on a phone that's unplugged and used normally for a few days. That's the only way to see the schedule your users will get.
+
+## Common pitfalls
+
+### The task never runs on the iOS Simulator
+
+Registering works and no error appears, but the task never fires. The Simulator doesn't support `BGTaskScheduler`. **Test on a real iPhone, and use `triggerTaskWorkerForTestingAsync` to run the task on demand.**
+
+### The task runs every 15 minutes in testing but rarely for users
+
+On your own phone, plugged in and in constant use, the task runs often. For users it runs a few times a day, mostly at night. The system decided, based on idleness, battery and how often each person opens the app. **Fetch fresh data when the app opens, and treat each background run as a head start**, never as the only way data arrives.
+
+### The task works while the app is open, but not after it's closed
+
+The task runs while the app is in the background, but never after the system has killed it. It's defined inside a component, or in a file that only a screen imports, so a launch with no screen never defines it. **Call `defineTask` at the top level of a module that the root layout imports.**
+
+### Background work stops for some Android users only
+
+Tasks run on Pixel phones but stop on some other brands after a day or two. Several makers add their own battery management, which stops background work that stock Android would allow. **Check the maker's behaviour on dontkillmyapp.com, and ask users to exempt the app from battery optimisation only when background work is central to it.**
+
+### Starting a foreground service crashes the app on Android
+
+The app crashes with `MissingForegroundServiceTypeException`, or `ForegroundServiceStartNotAllowedException`. Since Android 14, every foreground service must declare a type, and since Android 12, an app can't start one while it's in the background. **Declare the service's `foregroundServiceType` and its permission in the manifest, and start it while the app is on screen.**
+
+### Saved data is half updated after a background task
+
+The app opens to a list where some items are new and some are old. The system stopped the task partway through writing. **Write the task's results in a single transaction, and make the task safe to run again from the start.**
+
+<WhatThisReplaced>
+
+Before iOS 13, apps asked for background time with background fetch: they set a minimum interval, and iOS woke them now and then for up to 30 seconds. Apple deprecated it in iOS 13 in favour of `BGTaskScheduler`, and `expo-background-fetch` was built on it. Expo replaced that package with `expo-background-task` in 2025, which uses `BGTaskScheduler` on iOS and WorkManager on Android. On Android, apps used to run their own long-lived background services, then moved to `JobScheduler` and libraries like Firebase JobDispatcher, all now folded into WorkManager.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Three Places for Data" href="/docs/data" description="Memory, the device and a server, and what a phone does to each." />
+  <Card title="Offline and Sync" href="/docs/data/offline-and-sync" description="Cache-first versus local-first, and what sync engines do." />
+  <Card title="Storage" href="/docs/data/storage" description="SQLite, key-value stores and files, and what each one is for." />
+  <Card title="Threads" href="/docs/foundations/threads" description="Which threads exist, what runs on each, and what blocks what." />
+</Cards>
+
+## Sources
+
+- [BackgroundTask](https://docs.expo.dev/versions/latest/sdk/background-task/), Expo docs, SDK 58 (`BGTaskScheduler` and WorkManager, 15-minute minimum, 12-hour default, shared worker, no Simulator support, stopped when the app is killed)
+- [`expo-background-task` source](https://github.com/expo/expo/tree/main/packages/expo-background-task), version 58.0.14 (`BGProcessingTaskRequest` with network required on iOS, WorkManager with a network constraint on Android)
+- [TaskManager](https://docs.expo.dev/versions/latest/sdk/task-manager/), Expo docs (`defineTask` in the global scope, no background tasks in Expo Go)
+- [FileSystem](https://docs.expo.dev/versions/latest/sdk/filesystem/), Expo docs, and [`expo-file-system` source](https://github.com/expo/expo/tree/main/packages/expo-file-system), version 58.0.16 (`sessionType` background on iOS only, JavaScript task not restored after termination)
+- [Choosing background strategies for your app](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app), Apple Developer documentation (30 seconds for app refresh and background pushes, three pushes an hour)
+- [BGProcessingTask](https://developer.apple.com/documentation/backgroundtasks/bgprocessingtask) and [Performing long-running tasks on iOS and iPadOS](https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados), Apple Developer documentation (processing tasks only while idle, `BGContinuedProcessingTask`)
+- [Pushing background updates to your app](https://developer.apple.com/documentation/usernotifications/pushing-background-updates-to-your-app), Apple Developer documentation (two or three an hour, discarded after a force quit)
+- [`background(withIdentifier:)`](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/background(withidentifier:)), Apple Developer documentation (transfers cancelled when the user force quits)
+- [`backgroundRefreshStatus`](https://developer.apple.com/documentation/uikit/uiapplication/backgroundrefreshstatus), Apple Developer documentation (Background App Refresh off in Low Power Mode)
+- [Background tasks overview](https://developer.android.com/develop/background-work/background-tasks) and [Define work requests](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started/define-work), Android Developers (WorkManager, 15-minute minimum, 10-minute guidance)
+- [Doze and App Standby](https://developer.android.com/training/monitoring-device-state/doze-standby) and [Power management restrictions](https://developer.android.com/topic/performance/power/power-details), Android Developers (maintenance windows, limits per standby bucket)
+- [Foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types) and [Restrictions on starting a foreground service from the background](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start), Android Developers
+- [Android 15 behavior changes](https://developer.android.com/about/versions/15/behavior-changes-all), Android Developers (package stopped state)
+- [Don't kill my app](https://dontkillmyapp.com/), battery management by phone maker
