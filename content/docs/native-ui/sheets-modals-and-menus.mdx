@@ -2,3 +2,265 @@
 title: "Sheets, Modals and Menus"
 description: "Using the platform's own versions instead of lookalikes."
 ---
+
+Sheets, modals, menus and alerts are the parts of an app that appear on top of a screen for a moment: a panel that slides up, a screen that covers the one below, a list of actions from a long press, or a question with two buttons. iOS and Android each have their own version of every one of them, and users open those versions in every other app they use.
+
+React Native can show the platform's own versions. The work is mostly choosing the right one, and knowing which details only the platform's version gets right.
+
+<Rule>Show sheets, menus and alerts with the platform's own versions, make a sheet or modal a route when it holds a screen of its own, and build a lookalike only when the platform has no version of what you need.</Rule>
+
+<HelpsToKnow>
+
+- [What Native Means](/docs/native-ui): the platform's control, a lookalike, or your own design, and why lookalikes fall behind.
+- [Native Navigation](/docs/native-ui/native-navigation): the native stack, which also presents sheets and modals.
+- [Expo Router](/docs/expo/expo-router): how files become screens, and what a layout's anchor does.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Things that appear on top of a screen are where small differences show most. Users meet them many times a day, they reach for them without looking, and each one has details that are easy to miss in a rebuild:
+
+- **A sheet shares the drag with its content.** Dragging up inside a half-height sheet grows the sheet first, then scrolls the list inside it. Dragging down at the top of the list shrinks the sheet, then closes it. It's one gesture, passed between two parts.
+- **A menu sits above everything.** The platform draws it above your whole screen, moves it to fit near the edges, and on iOS lifts the item that was pressed and blurs the rest.
+- **Screen readers stay inside.** While a sheet, menu or alert is open, VoiceOver and TalkBack read only what's in it, not the screen behind it.
+- **The look follows the OS.** On iOS 26, sheets and menus got Liquid Glass. Apps using the platform's versions got the new look with the next build. Lookalikes didn't.
+
+A lookalike drawn from views can copy what users see. It has to rebuild each of these behaviours by hand, on both platforms, and again each time the platform changes them.
+
+## When you don't need this
+
+- **A panel that's part of the screen.** A map with a panel that never closes, or a player bar that expands into the full player, isn't a sheet on top of the screen. It's part of your layout, so a JavaScript sheet such as `@gorhom/bottom-sheet`, built on [Gestures](/docs/rendering-and-state/gestures) and Reanimated, fits it better.
+- **Your own design.** A tooltip, a coach mark or a branded popover has no platform version, so there's nothing to match.
+- **The web.** Expo Router shows sheet and modal routes as ordinary screens on the web, so a design that must look the same in a browser needs its own version there.
+
+## How it works
+
+The platform shows these things by *presenting* them: it puts a new layer above the current screen, with its own animation and its own way to close. On iOS, a view controller is presented over the current one, as a sheet, a full-screen cover, an alert or a menu. On Android, a dialog window or a bottom sheet appears above the activity.
+
+From React Native you can ask for that layer in three ways:
+
+<Diagram
+  name="native-ui/sheets-modals-and-menus/three-ways-to-show"
+  alt="Three columns, each headed by an orange box. A route, presentation formSheet. A component, Modal or BottomSheet. A call, Alert.alert. Row one, you write, orange: a screen file and its presentation; your views and a visible state; a title, a message and the buttons. Row two, iOS or Android draws, green: the sheet or modal, its drag and its heights; the modal or sheet around your views; the whole alert or action sheet. Row three, what knows it's open: for the route, a blue box, the navigator, it has a URL and back closes it; for the component, a grey box, only your state, no URL, you wire up back; for the call, a grey box, nothing, your callback runs when a button is tapped. A blue box below says: make it a route when it holds a screen of its own, use a component or a call for a quick question that belongs to the screen underneath. Caption: orange is your JavaScript, green is drawn and run by the platform, blue is what the navigator gives you."
+/>
+
+- **A route.** A screen in a native stack with a `presentation` option. The navigator presents it, so it has a URL, a link can open it, and back closes it.
+- **A component.** React Native's `<Modal>`, or the `BottomSheet` from `@expo/ui`, presents your views from a piece of state. It belongs to the screen that renders it and is invisible to navigation.
+- **A call.** `Alert.alert` or `ActionSheetIOS` takes a title and buttons, and the platform draws everything. Your code gets a callback when a button is tapped.
+
+In every case, the layer and its gestures are the platform's, and run on the main thread. Your JavaScript only says what goes inside and what happens when it closes.
+
+## Sheets
+
+In Expo Router, a sheet is a screen whose `presentation` is `"formSheet"`. On iOS that's the system sheet, `UISheetPresentationController`. On Android it's Material's bottom sheet.
+
+```tsx title="app/_layout.tsx: a sheet that opens at half height"
+import { Stack } from "expo-router";
+
+export default function Layout() {
+  return (
+    <Stack>
+      <Stack.Screen name="index" />
+      <Stack.Screen
+        name="filters"
+        options={{
+          presentation: "formSheet",
+          sheetAllowedDetents: [0.5, 1],
+          sheetGrabberVisible: true,
+        }}
+      />
+    </Stack>
+  );
+}
+```
+
+You open it like any other screen, with `<Link href="/filters">` or `router.push("/filters")`, and close it with `router.back()` or a swipe down.
+
+The heights a sheet can rest at are its *detents*, given as fractions of the screen and sorted from smallest to largest. The sheet opens at the first one unless `sheetInitialDetentIndex` says otherwise. `"fitToContents"` instead sizes the sheet to what's inside it.
+
+<Diagram
+  name="native-ui/sheets-modals-and-menus/a-sheet-answers-a-drag"
+  alt="Four phone outlines in a row, joined by blue arrows. In each, a grey screen with a green sheet over it, and a short line at the top of the sheet for the grabber. One: the sheet covers the bottom half, with a blue arrow pointing up; it opens at its first height, half the screen. Two: the sheet fills the phone, with a long blue arrow up; drag up, or scroll up in its list, and the sheet grows to full height. Three: the full sheet holds five orange rows, with a blue arrow up beside them; at full height, the same drag scrolls the list instead. Four: the sheet is short, with a blue arrow pointing down at it; drag down at the top of the list, and it shrinks, then closes. A blue box below says: the platform passes one drag between the sheet and the list inside it, and snaps to the heights you allow. A lookalike has to rebuild that handoff, the snap and the dimming, on both platforms. Caption: green is the platform's sheet, orange is your content inside it, grey is the screen it covers."
+/>
+
+The two platforms' sheets don't offer the same options:
+
+| | iOS | Android |
+| --- | --- | --- |
+| Detents | Any number | Up to three; extra ones are ignored |
+| Grabber at the top | `sheetGrabberVisible` | Not drawn |
+| Header and nested stack | Supported | Neither; put a title in the sheet's content |
+| Screen behind stays usable | `sheetLargestUndimmedDetentIndex` | The same option |
+| Closing | Swipe down | Swipe down, or back |
+
+On iOS 26, a sheet at a partial height floats above the screen on Liquid Glass and turns solid as it grows to full height. A background colour on your content covers the glass, so leave the background to the sheet. Check Apple's current docs, since the details are still settling.
+
+To stop a sheet closing, such as one holding a half-written form, use `usePreventRemove` as described in [Native Navigation](/docs/native-ui/native-navigation#going-back). On iOS the sheet springs back when the user tries to swipe it away, and your callback decides what happens next.
+
+### A sheet that isn't a screen
+
+When the sheet is a small question that belongs to one screen, a route can be more than you need. `BottomSheet` from `@expo/ui` presents the platform's sheet from a piece of state: SwiftUI's sheet on iOS and Compose's modal bottom sheet on Android. It takes snap points of `"half"` and `"full"` on both platforms, with any fraction or height on iOS. [SwiftUI and Compose](/docs/native-ui/swiftui-and-compose) covers how `@expo/ui` puts platform views in your screen.
+
+## Modals
+
+A modal covers the screen for a task that has a start and an end: writing a post, adding a card, finishing sign-up. In a native stack it's another `presentation` value:
+
+| `presentation` | iOS | Android |
+| --- | --- | --- |
+| `"modal"` | A card that covers most of the screen and swipes down to close | Covers the full screen; back closes it |
+| `"fullScreenModal"` | Covers the whole screen; no swipe, so it needs a close button | Same as `"modal"` |
+| `"transparentModal"` | Leaves the screen below visible behind your own transparent background | The same |
+| `"formSheet"` | The resizable sheet above | Material's bottom sheet |
+
+A modal often holds more than one screen, such as a compose flow with a second step. Give it its own stack, by putting its screens in a folder with a stack layout and presenting the folder:
+
+```text title="A modal with its own stack"
+app/
+  _layout.tsx          Stack: (compose) has presentation "modal"
+  index.tsx
+  (compose)/
+    _layout.tsx        Stack: the modal's own screens
+    index.tsx
+    recipients.tsx
+```
+
+Screens pushed inside `(compose)` slide in inside the modal, and closing the modal closes them all. Android's form sheets can't hold a nested stack, so use `"modal"` for a flow like this.
+
+### React Native's Modal
+
+React Native's `<Modal>` is also native: on iOS it presents a view controller, and on Android it opens a dialog window. What it lacks is a place in navigation. It has no URL, a link can't open it, and it doesn't know about back.
+
+```tsx title="A Modal that closes on back and on a swipe down"
+<Modal
+  visible={open}
+  animationType="slide"
+  presentationStyle="pageSheet"
+  allowSwipeDismissal
+  onRequestClose={() => setOpen(false)}
+>
+  <PickColour onPick={pick} />
+</Modal>
+```
+
+`onRequestClose` runs when Android's back is pressed, or, with `allowSwipeDismissal`, when an iOS page sheet is swiped down. Without it, back does nothing on Android and the iOS sheet can't be swiped away. `<Modal>` has no detents, and `presentationStyle` only applies on iOS.
+
+It suits a short task that belongs to one screen. If you'd ever want to link to it, or push a second screen inside it, make it a route.
+
+## Menus
+
+Menus come in two kinds, and users expect both to be the platform's:
+
+- **A menu from a button.** Tapping a button opens a list of actions next to it. On iOS that's a pull-down menu. On Android it's a dropdown menu.
+- **A menu from a long press.** On iOS, holding an item lifts it, blurs the screen and shows a context menu, often with a preview of where the item leads. On Android, a long press usually starts a selection, or opens a menu anchored to the item.
+
+Several libraries show the platform's menus, each covering different places:
+
+| Option | Where | Platforms |
+| --- | --- | --- |
+| `Stack.Toolbar.Menu` | A button in the header or bottom toolbar | iOS and Android (Android needs `@expo/ui`) |
+| `Link.Menu` and `Link.Preview` | A long press on a link, with a preview of the screen | iOS only; renders nothing on Android |
+| `@expo/ui` | `ContextMenu` and `Menu` from SwiftUI, `DropdownMenu` from Compose | Each on its own platform |
+| `zeego` | One menu API for anywhere on the screen | iOS and Android, using each platform's menu |
+
+```tsx title="app/index.tsx: a long press on a post, on iOS"
+import { Link } from "expo-router";
+
+<Link href={`/post/${post.id}`}>
+  <Link.Trigger>
+    <PostRow post={post} />
+  </Link.Trigger>
+  <Link.Preview />
+  <Link.Menu>
+    <Link.MenuAction icon="square.and.arrow.up" onPress={() => share(post)}>
+      Share
+    </Link.MenuAction>
+    <Link.MenuAction icon="trash" destructive onPress={() => remove(post)}>
+      Delete
+    </Link.MenuAction>
+  </Link.Menu>
+</Link>;
+```
+
+The icons are SF Symbols, which only exist on iOS. [Images and Icons](/docs/native-ui/images-and-icons) covers the system icons on each platform.
+
+A menu drawn from views, positioned with `position: "absolute"`, is the lookalike to avoid. It's clipped by its parent's bounds, doesn't move to fit near the edge of the screen, lets screen readers wander to the screen behind it, and has no lift, blur or haptic.
+
+## Alerts and action sheets
+
+An alert asks one question and waits for an answer. `Alert.alert` shows the platform's own: `UIAlertController` on iOS and `AlertDialog` on Android.
+
+```tsx title="A destructive choice, with Cancel"
+Alert.alert("Delete this photo?", "It will be removed from all your devices.", [
+  { text: "Cancel", style: "cancel" },
+  { text: "Delete", style: "destructive", onPress: deletePhoto },
+]);
+```
+
+The two platforms handle alerts differently:
+
+- **Android shows at most three buttons**, as neutral, negative and positive. Any more are dropped without a warning.
+- **`destructive` is iOS only.** Android shows the button in the normal colour, so the title has to make the risk clear.
+- **Tapping outside doesn't close it on Android** unless you pass `{ cancelable: true }`. On iOS, an alert closes only through its buttons.
+- **`Alert.prompt`, an alert with a text field, is iOS only.** On Android, use a small modal or sheet with a `TextInput`.
+
+An *action sheet* is a list of choices that rises from the bottom on iPhone, such as "Take Photo, Choose from Library, Cancel". `ActionSheetIOS` shows the system one, and on iPad you pass `anchor` so it points at the button that opened it. Android has no system action sheet. The usual answer there is a menu from the button, or a bottom sheet with a list. `@expo/react-native-action-sheet` gives one API that uses the system sheet on iOS and draws its own on Android.
+
+## Common pitfalls
+
+### A link opens a sheet with nothing behind it
+
+A notification opens a sheet or modal route, and closing it leaves an empty screen or closes the app. The stack was built with only the linked screen in it. **Set `unstable_settings.anchor` in that stack's layout**, as [Expo Router](/docs/expo/expo-router#opening-a-screen-from-a-link) describes, so the screen it should cover sits beneath it.
+
+### A screen pushed from a modal never appears on iOS
+
+On iOS, navigating from a modal to an ordinary screen seems to do nothing until the modal closes, and then the new screen is there. The screen was pushed onto the stack beneath the modal. **Give the modal its own stack**, by presenting a folder with a stack layout, so pushes happen inside it.
+
+### A fitToContents sheet is empty or the wrong height
+
+A sheet using `"fitToContents"` opens with no height, or cuts its content off. The sheet measures its content to choose its height, and content with `flex: 1` has no height of its own to measure. **Give the sheet's content an explicit size**, from its children or a fixed `height`, instead of `flex: 1`.
+
+### The sheet's title is missing on Android
+
+A form sheet shows its header and buttons on iOS, and nothing at the top on Android. Android's form sheets don't draw a header. **Put the title and buttons inside the sheet's content**, or use `"modal"` if the screen needs a real header.
+
+### An alert's last button is missing on Android
+
+An alert with four choices shows three on Android, and nobody can pick the fourth. Android's alert holds at most three buttons and drops the rest silently. **Use an alert for up to three choices, and a menu or a sheet with a list for more.**
+
+### A long press does nothing on Android
+
+A row shows a context menu on iOS, and nothing happens on Android. `Link.Menu` and `Link.Preview` are iOS only and render nothing elsewhere. **Pick a menu library that covers Android too, or give Android its own pattern**, such as a menu button on the row.
+
+### Back does nothing while a Modal is open
+
+On Android, pressing back while a React Native `<Modal>` is open has no effect. The modal is a separate dialog window, and back reaches it as a request to close that only your code can answer. **Pass `onRequestClose` and hide the modal in it.**
+
+<WhatThisReplaced>
+
+The platforms' own resizable sheets are fairly recent. iOS 15 added sheets that rest at more than one height in 2021, and before that, apps that wanted a half-height sheet drew one from views. In React Native those sheets were built from animated views, and on [the bridge](/docs/history/the-bridge) every drag sent messages to JavaScript and back, so they fell behind the finger whenever JavaScript was busy. Libraries moved the gesture to the main thread, and `react-native-screens` later let a stack screen be the platform's own sheet, first on iOS and then on Android. Long-press menus followed the same path: iOS 13 brought context menus, and libraries wrapped them for React Native until Expo Router and `@expo/ui` offered them directly.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Native Navigation" href="/docs/native-ui/native-navigation" description="The native stack that presents sheets and modals, and going back." />
+  <Card title="Expo Router" href="/docs/expo/expo-router" description="Files become routes, and what a layout's anchor does." />
+  <Card title="SwiftUI and Compose" href="/docs/native-ui/swiftui-and-compose" description="Using the platform UI frameworks from React Native." />
+  <Card title="Gestures" href="/docs/rendering-and-state/gestures" description="Why a gesture has to run on the main thread to follow the finger." />
+</Cards>
+
+## Sources
+
+- [Modals](https://docs.expo.dev/router/advanced/modals/) and [Web modals](https://docs.expo.dev/router/advanced/web-modals/), Expo docs (form sheet options, three detents on Android, no header or nested stack in Android form sheets, `fitToContents` and `flex: 1`, anchoring, modal routes on the web)
+- [Stack toolbar](https://docs.expo.dev/router/advanced/stack-toolbar/) and [Link preview](https://docs.expo.dev/router/reference/link-preview/), Expo docs
+- [expo-router 58.0.34](https://www.npmjs.com/package/expo-router), npm (`presentation` values and their iOS and Android styles, sheet options and defaults, `preventNativeDismiss` from `usePreventRemove`, the warnings for a modal as the first screen and a card above a modal, `Link.Menu` and `Link.Preview` rendering nothing off iOS, `Stack.Toolbar.Menu` using `@expo/ui` on Android)
+- [react-native-screens 4.30.1](https://github.com/software-mansion/react-native-screens), Software Mansion (`formSheet` as `UIModalPresentationFormSheet` on iOS and Material's `BottomSheetBehavior` on Android)
+- [@expo/ui 58.1.0](https://docs.expo.dev/versions/latest/sdk/ui/), Expo (`BottomSheet` built on SwiftUI's sheet and Compose's `ModalBottomSheet`, its snap points)
+- [Modal](https://reactnative.dev/docs/modal), [Alert](https://reactnative.dev/docs/alert) and [ActionSheetIOS](https://reactnative.dev/docs/actionsheetios), React Native docs, checked against react-native 0.88.1 (`onRequestClose`, `allowSwipeDismissal`, three buttons on Android, `cancelable`, `Alert.prompt` on iOS only, `anchor`)
+- [zeego](https://zeego.dev), Fernando Rojo (one menu API over each platform's native menu)
+- [@expo/react-native-action-sheet](https://github.com/expo/react-native-action-sheet), Expo (system action sheet on iOS, drawn in JavaScript on Android)
+- [UISheetPresentationController](https://developer.apple.com/documentation/uikit/uisheetpresentationcontroller) and [UIContextMenuInteraction](https://developer.apple.com/documentation/uikit/uicontextmenuinteraction), Apple Developer documentation
+- [Adopting Liquid Glass](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass), Apple Developer documentation (sheets and menus in the new design)
+- [Bottom sheets](https://m3.material.io/components/bottom-sheets/overview) and [Menus](https://m3.material.io/components/menus/overview), Material Design 3
