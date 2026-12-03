@@ -51,7 +51,7 @@ import { Stack } from "expo-router"; // native: the platform draws the header an
 // import { Stack } from "expo-router/js-stack"; // JavaScript: React Native draws both
 
 export default function Layout() {
-  return <Stack screenOptions={{ headerLargeTitleEnabled: true }} />;
+  return <Stack />;
 }
 ```
 
@@ -89,20 +89,23 @@ usePreventRemove(hasUnsavedChanges, ({ data }) => {
 
 ## The header
 
-A native stack's header is the platform's bar: `UINavigationBar` on iOS and a toolbar on Android. You describe it with screen options, and the platform draws it.
+A native stack's header is the platform's bar: `UINavigationBar` on iOS and a toolbar on Android. You describe it with components inside the screen, or inside its `Stack.Screen` in the layout, and the platform draws it.
 
-```tsx title="app/(inbox)/_layout.tsx: a large title and a search bar"
-<Stack>
-  <Stack.Screen
-    name="index"
-    options={{
-      title: "Inbox",
-      headerLargeTitleEnabled: true, // iOS only
-      headerSearchBarOptions: { placeholder: "Search mail" },
-    }}
-  />
-</Stack>
+```tsx title="app/(inbox)/index.tsx: a large title and a search bar"
+import { Stack } from "expo-router";
+
+export default function Inbox() {
+  return (
+    <>
+      <Stack.Title large>Inbox</Stack.Title>
+      <Stack.SearchBar placeholder="Search mail" onChangeText={(e) => setQuery(e.nativeEvent.text)} />
+      <FlatList contentInsetAdjustmentBehavior="automatic" data={messages} renderItem={renderMessage} />
+    </>
+  );
+}
 ```
+
+`large` is iOS only; Android shows the regular title. On iOS 26 you can move the search bar to the bottom toolbar, where Apple's own apps put it, by adding `<Stack.Toolbar.SearchBarSlot />` inside a `<Stack.Toolbar>`. The same settings also exist as screen options (`headerLargeTitleEnabled`, `headerSearchBarOptions`), which you'll meet in older code.
 
 Some header features need the screen's content to help:
 
@@ -114,10 +117,10 @@ There are three ways to put your own content in a header, and they keep differen
 | Option | What it is | What you keep |
 | --- | --- | --- |
 | `headerTitle`, `headerLeft`, `headerRight` | Your React Native view, placed inside the platform's bar | The bar, its animation, the back button and the swipe |
-| Header items (`Stack.Toolbar`, `unstable_headerRightItems`) | The platform's own bar buttons and menus, described from JavaScript | All of it, including how iOS 26 groups buttons into glass |
+| Header items (`Stack.Toolbar`) | The platform's own bar buttons and menus, described from JavaScript | All of it, including how iOS 26 groups buttons into glass |
 | `header` | A whole header you draw, placed above the screen | Only the swipe. No large title, no search bar, and the header slides with the screen instead of staying put |
 
-Header items are still marked alpha or unstable in Expo Router, and `unstable_headerRightItems` is iOS only, so check the current docs before relying on them. A custom `header` is a lookalike of the bar, with the costs [What Native Means](/docs/native-ui) describes. If you need it, it's usually a sign that screen wants `js-stack`, or no header at all.
+`Stack.Toolbar` is new and still changing, so check the current docs for which items each platform supports. A custom `header` is a lookalike of the bar, with the costs [What Native Means](/docs/native-ui) describes. If you need it, it's usually a sign that screen wants `js-stack`, or no header at all.
 
 ## Tabs
 
@@ -225,8 +228,8 @@ The app works on iOS and throws on Android when a sixth tab is added. Material's
 
 ## Sources
 
-- [Stack](https://docs.expo.dev/router/advanced/stack/), [Native tabs](https://docs.expo.dev/router/advanced/native-tabs/) and [Stack toolbar](https://docs.expo.dev/router/advanced/stack-toolbar/), Expo docs
-- [expo-router 58.0.34](https://www.npmjs.com/package/expo-router), npm (screen options and their platform notes, `freezeOnBlur` off in the native stack, `usePreventRemove` setting `preventNativeDismiss`, `BackHandler` calling `goBack()`)
+- [Stack](https://docs.expo.dev/router/advanced/stack/), [Stack API reference](https://docs.expo.dev/versions/latest/sdk/router/stack/), [Native tabs](https://docs.expo.dev/router/advanced/native-tabs/) and [Stack toolbar](https://docs.expo.dev/router/advanced/stack-toolbar/), Expo docs
+- [expo-router 58.0.34](https://www.npmjs.com/package/expo-router), npm (screen options and their platform notes, `freezeOnBlur` off in the native stack, `Stack.Title` and `Stack.SearchBar`, `usePreventRemove` setting `preventNativeDismiss`, `BackHandler` calling `goBack()`)
 - [Native Stack Navigator](https://reactnavigation.org/docs/native-stack-navigator/) and [Stack Navigator](https://reactnavigation.org/docs/stack-navigator/), React Navigation (what each kind is built on, and what a custom header loses)
 - [Preventing going back](https://reactnavigation.org/docs/preventing-going-back/), React Navigation
 - [react-native-screens](https://github.com/software-mansion/react-native-screens), Software Mansion (the native stack and tabs; Android tabs capped at the bottom navigation's item count)
