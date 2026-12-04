@@ -2,3 +2,227 @@
 title: "App Startup"
 description: "What happens between tapping the icon and the first frame."
 ---
+
+App startup is everything that happens between a tap on the icon and the first screen the user can use. In a React Native app it comes in two halves. First the native app starts: the system creates the process, loads your native code and runs its setup. Then JavaScript starts: the engine opens your bundle, runs it, and React renders the first screen.
+
+For nearly all of that time, the user is looking at the splash screen, an image the system shows before any of your code runs. So "startup" means two different things: when the app's first frame is drawn, which is what the operating system measures, and when the first screen shows real content, which is what users wait for.
+
+<Rule>Startup ends when the first screen shows real content, not when the system draws its first frame, so measure to that moment in a release build and move everything the first screen doesn't need until after it.</Rule>
+
+<HelpsToKnow>
+
+- [Threads](/docs/foundations/threads): the main thread and the JavaScript thread, and why work on one delays everything behind it.
+- [The JavaScript Engine](/docs/foundations/javascript-engine): how Hermes runs bytecode that was compiled when you built the app.
+- [Metro and the Bundle](/docs/foundations/metro-and-the-bundle): what's in the bundle, and why a module's code runs only when something requires it.
+- [Measuring Performance](/docs/shipping/measuring-performance): setting up a measurement you can compare, and reading a trace.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Startup is the one wait every user sits through, on every cold start. A slow screen deep in the app only bothers the people who open it. A slow start bothers everyone, before they've seen anything.
+
+It also gets slower without anyone deciding it should. Each library you add may set itself up at launch. Each file the entry file imports runs its top-level code. Each `await` before the first render adds its wait. No single change is the problem, and none of them shows up in a development build, where startup is slow anyway.
+
+Both platforms notice. Android vitals flags a cold start of 5 seconds or more, a warm start of 2 seconds or more and a hot start of 1.5 seconds or more as excessive. On iOS, the system's watchdog ends an app that takes too long to launch, and the user sees it close.
+
+## When you don't need this
+
+If a cold start on your slowest test phone, in a release build, reaches the first real screen quickly enough that nobody notices the splash, and neither store dashboard shows a problem with launch time, there's nothing to fix. Measure it once per release, so you see when a new library or a new await makes it worse.
+
+## How it works
+
+### Cold, warm and hot starts
+
+How much work a start does depends on what's still in memory.
+
+| Kind | What's already there | What runs |
+| --- | --- | --- |
+| Cold | Nothing. The app hasn't run since the phone started, or the system ended its process. | Everything on this page. The splash screen shows. |
+| Warm | On Android, the process may still be alive while its activity was closed, for example after the user backed out. | The screen is created again. React Native's host belongs to the application, not the screen, so if the process is alive, the JavaScript is already loaded. The splash screen shows. |
+| Hot | The whole app, in the background. | The system brings it to the front. No splash screen, and none of your startup code runs. |
+
+Cold starts are the slow ones and the ones to measure. Android's own guidance says to assume a cold start when you work on startup.
+
+### A cold start, step by step
+
+<Diagram
+  name="shipping/app-startup/the-cold-start"
+  alt="At the top, what the user sees: a long grey box, splash screen: an image from the build, shown before your code runs, then a short blue box, first real screen. Below, two dashed swimlanes. On the main thread, two green boxes joined by an arrow: start the process, load native code; then native setup: SDKs, Expo modules, host. An arrow goes down to the JavaScript thread: a purple box, create the runtime, open the bytecode; then orange boxes, run the bundle: entry file and its imports; then first render; load fonts and saved data. An arrow goes back up to a last green box on the main thread: mount the views, hide the splash. A blue box below says: everything before the first real screen is startup. Most of it happens behind the splash screen, so users can't see which part is slow, and neither can you without a trace. Caption: green is native code, purple is the JavaScript engine, orange is your JavaScript. Grey is drawn by the system."
+/>
+
+1. **The system starts the process and shows the splash screen.** It loads your app's binary and the native libraries it links, React Native and Hermes among them. On iOS, code that runs when a library loads, like the hooks [legacy native modules](/docs/history/legacy-native-modules#what-startup-paid-for) used to register themselves, runs here, before `main()`.
+2. **Native setup runs on the main thread.** Android calls your `Application`'s `onCreate`, and iOS calls your app delegate's `didFinishLaunchingWithOptions`. Native SDKs that set themselves up at launch, like crash reporting, analytics or ads, run here. React Native creates its host, and Expo creates every [Expo module](/docs/expo/expo-modules-api#linking-and-startup) in the app.
+3. **The JavaScript runtime starts.** Hermes opens the bytecode file that was [compiled when you built the app](/docs/foundations/javascript-engine#at-launch), so there's nothing left to parse. React Native installs timers, error handling and [Fabric's bindings](/docs/new-architecture/bridgeless#starting-the-app).
+4. **Your bundle runs.** The entry file runs, and with it the top-level code of every module it imports. [Inline requires](/docs/foundations/metro-and-the-bundle) delay a module until its value is first used, but code at the top level of a module that is used still runs now.
+5. **React renders the first screen.** If the screen needs fonts, a saved session or cached data before it can show anything, this is where it waits for them.
+6. **The views are mounted and the splash screen hides.** Fabric creates the native views on the main thread, and the first real screen appears.
+
+Steps 1 and 2 run before any of your JavaScript, so a JavaScript profiler can't see them. Steps 3 to 5 run on the JavaScript thread, and anything slow there delays the first screen as a whole.
+
+## Where the time goes
+
+Most slow starts come from a short list of causes, and each one shows up in a different place in a trace.
+
+| Cause | Where it runs | What to do |
+| --- | --- | --- |
+| A native SDK that sets itself up at launch | Main thread, before JavaScript starts | Start it later if it allows that, or ask whether the first screen needs it |
+| An Expo module with slow setup, or an old Android library package that creates all its modules | Main or JavaScript thread, before your bundle runs | [Keep module setup cheap](/docs/expo/expo-modules-api#startup-got-slower-after-adding-a-module), and see [old Android packages](/docs/new-architecture/interop-layers#startup-is-slower-with-an-old-android-library) |
+| Top-level code in modules the entry file imports: setting up every translation, building large lookup tables, starting SDKs from JavaScript | JavaScript thread, while the bundle runs | Move it into a function that runs when the screen that needs it renders |
+| Reading and parsing a large value from storage before the first render | JavaScript thread | Read only the [small values the first screen needs](/docs/data/storage#sync-or-async-reads) up front |
+| Fonts loaded at runtime with `useFonts` | Waits before the first render | Embed them in the build with the `expo-font` config plugin, so they're there when the app starts |
+| Waiting for the network before showing anything | Waits before the first useful render | Show [saved data from the last launch](/docs/data/fetching-and-caching#keeping-the-cache-across-launches), then refresh it |
+
+The code that runs while the bundle loads is the easiest to grow without noticing. Anything the first screen doesn't need can wait until that screen is up. A dynamic `import()` keeps the module in the bundle, but its code doesn't run until you ask for it:
+
+```tsx title="app/_layout.tsx"
+import { Stack } from "expo-router";
+import * as SplashScreen from "expo-splash-screen";
+import { useEffect, useState } from "react";
+
+SplashScreen.preventAutoHideAsync();
+
+export default function RootLayout() {
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    loadSavedSession()
+      .catch(() => null) // start signed out rather than stay on the splash
+      .finally(() => setReady(true));
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    SplashScreen.hide();
+    // Not needed for the first screen, so it starts once that screen has rendered.
+    import("../lib/analytics").then((analytics) => analytics.start());
+  }, [ready]);
+
+  if (!ready) return null;
+  return <Stack />;
+}
+```
+
+## The splash screen
+
+The splash screen is drawn by the system from files inside the build, before any of your code runs. On iOS it's the launch screen storyboard. On Android 12 and later, it's your icon in the middle of a background colour. Because it's part of the build, changing it needs a new native build, and an [update](/docs/expo/expo-update) can't change it. It's also why the Expo docs say to check it in a release build: Expo Go shows your app icon instead, and a development build doesn't show every setting.
+
+`expo-splash-screen` keeps it on screen past the system's first frame. By default it hides the splash on its own when React Native reports that the first content has appeared. Call `preventAutoHideAsync()` at the top level of a module, as in the example above, and the splash stays up until you call `hide()`. Expo's docs say to call it at the top level, without awaiting it: called inside a component or a hook, it can run after the splash has already gone.
+
+Keeping the splash up is the right way to wait for fonts or a saved session, because the alternative is a first screen that flashes the wrong theme or a signed-out state. But the wait still counts as startup. The user is still waiting, now in front of a still image. Hold it for what the first screen can't draw without, and nothing else.
+
+The two platforms keep the splash up in different ways, and that changes what the system's own numbers mean:
+
+- **On Android**, the splash is the system's window over your app, and `expo-splash-screen` stops your app's views from drawing until you hide it. So the app's first frame, the one Android counts startup to, is the frame after the splash hides.
+- **On iOS**, the system removes its launch screen at your app's first frame, and `expo-splash-screen` puts a copy of it on top of your root view. So the first frame iOS counts comes early, with the copy covering your app, long before your content is ready.
+
+## Measuring startup
+
+The setup is the same as for any measurement: a release build, a slow phone, the same steps and several runs. [Measuring Performance](/docs/shipping/measuring-performance#setting-up-a-fair-measurement) covers it. For startup, every run must also be a cold start, so close the app fully between runs.
+
+### Which number stops where
+
+Every tool starts its clock near the tap, but each one stops it at a different moment.
+
+<Diagram
+  name="shipping/app-startup/who-stops-the-clock"
+  alt="A timeline from tap to content. At the top, a grey bar, splash screen, then a dashed grey box, skeleton. Below it, a row of segments: native start in green, JavaScript starts, root renders in orange, fonts, saved data in orange, and first data loads in dashed orange. Four dashed blue arrows drop from moments on the timeline to labels, each later than the last. At the end of native start: iOS launch time, the first frame, drawn with the splash on top. At the end of the root render: Sentry app start, the root component mounts. At the end of fonts and saved data: Android TTID, with expo-splash-screen, the splash hides. At the end of first data loads, in blue: your own mark, the first real content, what users wait for. A blue box below says: store dashboards and monitoring tools each stop at their own moment, and none of them knows when your screen is useful. Only a mark you add measures what users actually wait for. Caption: dashed boxes are optional: a screen that shows saved data right away has no skeleton to wait behind."
+/>
+
+| Number | Stops when | Where you see it |
+| --- | --- | --- |
+| iOS launch time | The app's first frame. With `expo-splash-screen`, that frame shows the splash's copy. | Xcode Organizer (50th and 90th percentile), Instruments' App Launch template |
+| Android time to initial display (TTID) | The app's first frame. With `expo-splash-screen`, that's when the splash hides. | Android vitals, the `Displayed` line in Logcat, `adb shell am start -W` |
+| Android time to full display (TTFD) | The app calls `reportFullyDrawn()` | The `Fully drawn` line in Logcat, Macrobenchmark. Not reported at all unless the app calls it. |
+| Sentry app start | The root component mounts, or later if you extend it | Sentry, from users' phones |
+| Your own mark | The first screen shows real content | Your analytics |
+
+So the same app can look fast on iOS and slow on Android in the dashboards, when the only difference is where each platform stops counting. Compare a platform's numbers with its own earlier numbers, not with the other platform's.
+
+### On Android
+
+`adb` can launch the app from cold and print its startup time. The `-S` flag stops the app first, and `-W` waits until the first frame:
+
+```sh title="A cold start from the command line"
+adb shell am start -S -W com.example.app/.MainActivity
+# TotalTime: 1243   <- time to initial display, in ms
+```
+
+Run it several times and compare the middle values. For a trace of what ran, record a system trace with the Android Studio Profiler while the app starts, and look at the main thread before the JavaScript thread, `mqt_v_js`, appears. For startup numbers you can track in CI, the Macrobenchmark library's `StartupTimingMetric` launches the app many times and reports TTID, and TTFD if the app reports it.
+
+To count to your real content, a small native module can call the activity's `reportFullyDrawn()` when your first screen has its content. Android then logs TTFD next to TTID. Android vitals reports only TTID.
+
+### On iOS
+
+Profile the app with Instruments' App Launch template on a real iPhone. It records a time profile and the state of every thread from the tap to the first frame, so it shows what the main thread did during steps 1 and 2. Its launch time ends at the first frame, though, so the JavaScript part of startup, which carries on behind the splash's copy, isn't in that number.
+
+Xcode Organizer shows launch time from users' phones, from the tap to the first frame after the launch screen, at the 50th and 90th percentile, and lists the functions that took longest during launch. MetricKit gives the app the same numbers for the previous day.
+
+<UnderTheHood title="why a launch can seem to start before the tap">
+
+iOS can prewarm an app: it creates the process and loads the libraries the app links against before the user taps, then suspends the process until the app is actually launched. It does this after a reboot, and from time to time when the phone has room.
+
+If you time startup yourself from native code, a clock started when the process was created can include minutes or hours of that suspended time. Start your clock in `didFinishLaunchingWithOptions` or later, and expect monitoring tools to handle prewarmed launches in their own way.
+
+</UnderTheHood>
+
+### In JavaScript, and on users' phones
+
+React Native has a non-standard `performance.rnStartupTiming` object with a few startup moments in it: when the runtime started, when your bundle started running, and when the runtime was ready. Its fields can be missing, so check them before you use them. It covers React Native's part of startup, not your first real screen.
+
+For field numbers that end at your content, a monitoring service is the simplest route. Sentry's React Native SDK measures app start from the earliest moment the native process starts to the root component's mount, separately for cold and warm starts, and lets you extend it to cover the time you keep the splash screen up. [Measuring Performance](/docs/shipping/measuring-performance#measuring-on-users-phones) covers the store dashboards and other services.
+
+## Common pitfalls
+
+### The dashboard says launch is fast, and users wait on the splash
+
+Xcode Organizer shows a short launch time, and users describe a long splash screen. iOS stops counting at the first frame, which `expo-splash-screen` covers with a copy of the launch screen, so everything JavaScript does behind it is invisible to that number. **Measure to the first real content with your own mark or a monitoring service, and treat the system's number as the native half only.**
+
+### The splash screen never goes away
+
+The app stays on the splash forever for some users. The code called `preventAutoHideAsync()`, and the load that should end with `hide()` threw an error or never finished, like a network request with no timeout. **Hide the splash in a `finally`, and give anything you wait on before the first screen a timeout.** Starting on a fallback screen is better than never starting.
+
+### A blank screen flashes between the splash and the first screen
+
+The splash hides, a plain white or black screen shows for a moment, then the content appears. The splash hid before the first screen had anything to draw, or the screen behind it has a different background. **Hide the splash only once the first screen has rendered its content, and set the app's background colour to match the splash's.**
+
+### Startup got slower after adding a library
+
+Launch time grew, and nothing in your JavaScript changed. The library sets itself up at launch: a native SDK starting in the app delegate or `Application`, an Expo module with a slow `OnCreate`, or an old Android package that creates all its modules. **Record a launch with Instruments' App Launch template or an Android system trace, and look at the main thread before JavaScript starts.** If it's the library's setup, check its docs for a way to start it later.
+
+### The first launch after an update waits
+
+Startup takes several seconds longer on some launches, right after you publish an update. The app's `fallbackToCacheTimeout` was raised above `0`, so startup waits for the new update to download before it runs anything. **Keep [`fallbackToCacheTimeout`](/docs/expo/expo-update#when-an-update-runs) at `0`** and let updates run on the next launch, or check for them after the first screen is up.
+
+### Startup is slow only in development
+
+The app takes several seconds to start while you work on it. A development build fetches its bundle from Metro over the network and runs it without bytecode, with React's extra checks on top. **Measure startup only in a release build.** [Development and Release Builds](/docs/foundations/development-and-release-builds#which-build-is-which) covers how to run one on your phone.
+
+<WhatThisReplaced>
+
+On the old architecture, startup paid for things it no longer does. [Legacy native modules](/docs/history/legacy-native-modules#what-startup-paid-for) were registered at launch whether the first screen used them or not, and some were created on the main thread before JavaScript could start. Before Hermes, the engine [parsed and compiled your bundle](/docs/foundations/javascript-engine) from source on every launch. [TurboModules](/docs/new-architecture/turbomodules) are created the first time JavaScript asks for them, and Hermes reads bytecode compiled at build time, so what's left in startup is mostly your own code and the libraries you add.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Measuring Performance" href="/docs/shipping/measuring-performance" description="Fair measurements, native profilers and field numbers." />
+  <Card title="The JavaScript Engine" href="/docs/foundations/javascript-engine" description="Why Hermes compiles your JavaScript at build time, not on the phone." />
+  <Card title="TurboModules" href="/docs/new-architecture/turbomodules" description="Native modules that cost nothing at launch until JavaScript asks for them." />
+  <Card title="Storage" href="/docs/data/storage" description="Which reads are fast enough for the first screen, and which aren't." />
+</Cards>
+
+## Sources
+
+- [App startup time](https://developer.android.com/topic/performance/vitals/launch-time), Android Developers (cold, warm and hot starts, TTID and TTFD, the `Displayed` and `Fully drawn` lines, `am start -W`)
+- [App startup analysis and optimization](https://developer.android.com/topic/performance/appstartup/analysis-optimization), Android Developers (`StartupTimingMetric` in Macrobenchmark)
+- [Launch time](https://developer.android.com/google/play/vitals/launch-time), Android Developers (excessive cold, warm and hot start thresholds in Android vitals, vitals uses TTID)
+- [Splash screens](https://developer.android.com/develop/ui/views/launch/splash-screen), Android Developers (the splash shows on cold and warm starts, never on hot starts)
+- [Reducing your app's launch time](https://developer.apple.com/documentation/xcode/reducing-your-app-s-launch-time), Apple Developer (what counts as launch, the watchdog, the App Launch template, Organizer launch time, MetricKit)
+- [About the app launch sequence](https://developer.apple.com/documentation/uikit/about-the-app-launch-sequence), Apple Developer (launch steps, prewarming)
+- [SplashScreen](https://docs.expo.dev/versions/latest/sdk/splash-screen/), Expo SDK 58 reference (`preventAutoHideAsync` at the top level, `hide`, auto-hide, test in a release build)
+- [`expo-splash-screen` source](https://github.com/expo/expo/tree/main/packages/expo-splash-screen), `SplashScreenManager.kt` and `SplashScreenManager.swift` (Android blocks drawing until hide, iOS draws a copy of the launch screen over the root view, auto-hide on React Native's content-appeared signal)
+- [Fonts](https://docs.expo.dev/develop/user-interface/fonts/), Expo docs (embedded fonts are available as soon as the app starts)
+- [performance](https://reactnative.dev/docs/global-performance), React Native docs (`rnStartupTiming`)
+- [Automatic instrumentation](https://docs.sentry.io/platforms/react-native/tracing/instrumentation/automatic-instrumentation/), Sentry docs (app start from native process start to root component mount, cold and warm, extending app start)
