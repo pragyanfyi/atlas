@@ -2,3 +2,253 @@
 title: "Accessibility"
 description: "Screen readers, Dynamic Type and Bold Text."
 ---
+
+Accessibility is how well people can use your app with the tools and settings their phone gives them. A screen reader, VoiceOver on iOS or TalkBack on Android, speaks what's on the screen and lets the user move through it by swiping. Dynamic Type on iOS and the font size setting on Android make text larger. Bold Text makes it heavier. Other settings reduce motion, transparency or colour.
+
+None of these tools look at your JavaScript. They read the native views, through UIKit's accessibility properties on iOS and an `AccessibilityNodeInfo` for each view on Android. React Native's accessibility props, such as `role` and `aria-label`, are how you fill those in.
+
+<Rule>Screen readers and text settings only see what your native views tell them, so give every control a name, a role and its state, group what belongs together, and let every row grow with its text.</Rule>
+
+<HelpsToKnow>
+
+- [Host Components](/docs/foundations/host-components): how your components become the native views a screen reader reads.
+- [Layout](/docs/foundations/layout): how a view's size comes from its content, which lets rows grow with their text.
+- [What Native Means](/docs/native-ui): why the platform's own controls come with accessibility built in.
+- [Platform Differences](/docs/native-ui/platform-differences): keeping a platform split inside one small component.
+
+</HelpsToKnow>
+
+## Why it exists
+
+Plenty of your users already have these settings on. Many people raise the text size as their eyes change, people who are blind use the whole phone through a screen reader, and Bold Text and reduced motion are a toggle away for anyone. An app that ignores them doesn't look slightly worse to these users. It cuts off their text, or reads out nothing but "button".
+
+A platform control does most of this work for you. A native tab bar already tells VoiceOver "Tab, 2 of 4, selected", grows its labels, and shows an enlarged label on a long press. A view you draw yourself starts with none of that. React Native gives you the props to add it back, but only you know what each view means.
+
+It's also becoming a rule rather than a courtesy. The European Accessibility Act has applied since 28 June 2025 to many consumer apps sold in the EU, such as banking, shopping and travel apps. The App Store shows Accessibility Nutrition Labels, where you declare which features your app supports, such as VoiceOver, Larger Text and Reduced Motion. Check what applies to your app.
+
+## How it works
+
+Every native view can be an accessibility element: something the screen reader stops on as the user swipes. Each element carries a few facts, and the screen reader speaks them in its own words and order.
+
+- **Name**: what it is. "Like", "Search", "Profile photo of Ana".
+- **Role**: what kind of thing it is. A button, a switch, a heading, a link, an image.
+- **State and value**: how it is now. Selected, checked, disabled, expanded, or "40 percent" for a slider.
+- **Hint**: what happens when you use it, for when the name isn't enough. Users can turn hints off.
+
+<Diagram
+  name="native-ui/accessibility/what-a-screen-reader-reads"
+  alt="Three columns: your JSX, what the native view gets, what the screen reader has. In the first row, an orange box holds a Pressable with only a HeartIcon inside. It leads to a green box, label none, role none, state none, then a red box: a stop with nothing to say, the user can't tell what it does. In the second row, the orange box holds a Pressable with role button, aria-label Like and aria-selected liked. It leads to a green box, label Like, role button, state selected, then a grey box: name, role and state, VoiceOver and TalkBack each say all three, in their own words. A note under the middle column says iOS sets UIAccessibility properties on the UIView, and Android builds an AccessibilityNodeInfo for the View. A blue box says: screen readers read the native views, not your JSX; whatever the props don't say, the screen reader can't say. Caption: orange is your JavaScript, green is native code, grey is the system, red is what's missing."
+/>
+
+Some components fill these in for you. `<Text>` is its own element and its text is its name. `<Switch>` has the switch role and reports on or off. `<Pressable>` is an element, and if you give it no name, React Native builds one from the text inside it. A plain `<View>` isn't an element at all: the screen reader passes through it to whatever is inside.
+
+The props come in two spellings. React Native 0.71 added the web's `role` and `aria-*` props, and the older `accessibilityRole`, `accessibilityLabel` and `accessibilityState` still work. Both set the same native properties, so pick one style and keep it.
+
+## Names, roles and state
+
+| Prop | Sets | Use it for |
+| --- | --- | --- |
+| `aria-label` | The name | Anything whose meaning isn't in visible text: icon buttons, images, a price read as "12 dollars" |
+| `role` | The role | Anything you made to act like a control: `button`, `switch`, `checkbox`, `tab`, `link`, `heading`, `img`, `slider` |
+| `aria-selected`, `aria-checked`, `aria-disabled`, `aria-expanded`, `aria-busy` | The state | Every state the user can see. A disabled look with no `aria-disabled` reads as a working button |
+| `aria-valuemin`, `aria-valuemax`, `aria-valuenow`, `aria-valuetext` | The value | Sliders, progress bars and steppers |
+| `accessibilityHint` | The hint | A result the name doesn't make clear: "Opens the full order" |
+
+```tsx title="An icon button that says what it does"
+import { Pressable } from "react-native";
+import { SymbolView } from "expo-symbols";
+
+export function LikeButton({ liked, onToggle }: Props) {
+  return (
+    <Pressable
+      role="button"
+      aria-label="Like"
+      aria-selected={liked}
+      onPress={onToggle}
+      hitSlop={10}
+    >
+      <SymbolView name={{ ios: "heart", android: "favorite" }} size={24} />
+    </Pressable>
+  );
+}
+```
+
+Write names the way the screen shows them, short and without the role: "Like", not "Like button" or "Tap to like". The screen reader adds the role and the state itself.
+
+Mark section titles with `role="heading"`. Both screen readers let users jump from heading to heading, and on a long screen that's how they find their way.
+
+A control also needs room to be pressed. Apple asks for at least 44 × 44 points and Material for 48 × 48 density-independent pixels. `hitSlop` makes a small icon's touch area bigger without changing how it looks.
+
+## Images and icons
+
+An image is one of two things: content, which needs a name, or decoration, which should be hidden.
+
+- **Content.** A photo in a post, a chart, a product picture. Give it a name that says what it shows. React Native's `<Image>` takes `alt` and becomes an element when you set it. `expo-image` takes `alt` too, but on iOS it's only read when you also set `accessible`.
+- **Decoration.** A background, a divider, an icon next to text that already says the same thing. Hide it with `aria-hidden`, so the user doesn't stop on it.
+- **An icon inside a control.** The control gets the name, as in the `LikeButton` above. The icon inside needs nothing.
+
+## Grouping and order
+
+A screen reader stops on each element in turn, top to bottom and then left to right. Without grouping, a message preview in a list can be four stops: sender, subject, time and an unread dot. Users scroll a list like that one row at a time, so make each row one element.
+
+Setting `accessible` on a container turns it into one element. On iOS its children are no longer separate stops, and React Native reads their text together as the name unless you give one. A `<Pressable>` is grouped like this by default.
+
+```tsx title="One stop per row, with its extra action still reachable"
+<Pressable
+  onPress={() => open(message.id)}
+  aria-label={`${message.from}, ${message.subject}, ${message.time}`}
+  accessibilityActions={[{ name: "archive", label: "Archive" }]}
+  onAccessibilityAction={(event) => {
+    if (event.nativeEvent.actionName === "archive") archive(message.id);
+  }}
+>
+  <MessagePreview message={message} />
+</Pressable>
+```
+
+Grouping hides buttons inside the group too. `accessibilityActions` puts them back as custom actions: on iOS the user swipes up or down to pick one, and on Android they're in TalkBack's actions menu. A swipe-to-delete or a long-press menu needs the same treatment, since those gestures don't work with a screen reader running.
+
+The order follows your view tree, not where things appear on screen. If absolute positioning or `flexDirection: "row-reverse"` puts something in a different place from where it sits in the tree, the screen reader reads it in the wrong place. Keep the tree in reading order.
+
+## Text size and Bold Text
+
+Every `<Text>` follows the user's text size unless you set `allowFontScaling={false}`. The platforms scale it differently.
+
+- **iOS** has seven standard sizes and five larger ones under Larger Accessibility Sizes. By default React Native multiplies every font size by the same factor, from about 0.8 at the smallest setting up to about 3.6 at the largest.
+- **Android** has a font scale up to 2 on Android 14 and later. Large text grows less than small text, so a large title doesn't double in size while body text does. React Native gets this curve for free because it sizes text in Android's scaled pixels.
+
+<Diagram
+  name="native-ui/accessibility/when-text-grows"
+  alt="The same row, labelled Allow notifications, at the largest text size, side by side. Left, height 44: the red row stays short, the word Allow fits, and notifications spills out over the dashed next row. The note says the row stays 44 points tall, so text that wraps is cut off or covers the next row. Right, minHeight 44: the green row has grown to fit both lines, and the dashed next row sits below it. The note says the row grows with its text, so a label that wraps pushes the next row down. Below, two grey boxes. iOS: Text Size, then Larger Accessibility Sizes; React Native scales text up to about 3.6x. Android: Font size, up to 2x on Android 14 and later; large text grows less than small text. A blue box says: every Text follows the user's text size unless you turn it off; size rows by their content, never by a fixed height. Caption: red is what breaks, green is what holds, grey is the system setting."
+/>
+
+Text that grows needs room. Set `minHeight` on rows and buttons, never `height`, and avoid `numberOfLines={1}` on anything the user has to read. When a row of side-by-side items no longer fits, stack them: `useWindowDimensions().fontScale` tells you the current scale.
+
+```tsx title="Text that scales like the platform's, with limits where space is fixed"
+import { Text, useWindowDimensions, View } from "react-native";
+
+export function SettingRow({ title, value }: Props) {
+  const { fontScale } = useWindowDimensions();
+  const stacked = fontScale > 1.5;
+
+  return (
+    <View style={{ minHeight: 44, flexDirection: stacked ? "column" : "row" }}>
+      <Text style={{ fontSize: 17 }} dynamicTypeRamp="body">{title}</Text>
+      <Text style={{ fontSize: 13 }} dynamicTypeRamp="footnote">{value}</Text>
+    </View>
+  );
+}
+
+// A badge inside a fixed-size tab icon can grow, but only so far.
+<Text style={styles.badge} maxFontSizeMultiplier={1.5}>{count}</Text>
+```
+
+- `dynamicTypeRamp` (iOS) scales a text the way Apple scales that text style, instead of by React Native's one factor. Large styles such as titles grow less than body text, as they do in Apple's own apps.
+- `maxFontSizeMultiplier` caps how far one text can grow. Use it where the space is fixed, never to stop body text from growing.
+- `allowFontScaling={false}` is almost never right. Fixed-size bars, such as a tab bar, can show a large label in a popup instead: native tabs and headers do this on iOS by themselves, and `accessibilityShowsLargeContentViewer` adds the Large Content Viewer to a view you drew.
+
+Bold Text makes text heavier. On Android, React Native adds the system's weight adjustment to each font, so text in any font gets heavier when the font has a heavier weight to use. On iOS the system font gets heavier by itself, but a custom font doesn't change. Read `AccessibilityInfo.isBoldTextEnabled()` and switch to a heavier weight of your font when it's on.
+
+## Announcements and other settings
+
+Some changes happen away from where the user is: a search finishes, a form fails to submit, an item is added to the cart. Screen reader users don't hear about them unless you tell them.
+
+On Android, mark the text that changes as a live region with `aria-live="polite"`, and TalkBack reads it each time it changes. `AccessibilityInfo.announceForAccessibility` also exists, but Android 16 deprecated the event it sends, and TalkBack may ignore it. On iOS, which has no live regions, `announceForAccessibility` is the way.
+
+```tsx title="Reading out a count that changes, on both platforms"
+import { useEffect } from "react";
+import { AccessibilityInfo, Platform, Text } from "react-native";
+
+export function ResultCount({ count }: { count: number }) {
+  const message = `${count} results`;
+
+  useEffect(() => {
+    if (Platform.OS === "ios") AccessibilityInfo.announceForAccessibility(message);
+  }, [message]);
+
+  return <Text aria-live="polite">{message}</Text>;
+}
+```
+
+When a native stack screen, sheet or modal opens, the platform moves the screen reader's focus into it. A view you show yourself, such as an inline error, doesn't get focus. `AccessibilityInfo.sendAccessibilityEvent(ref, "focus")` moves the screen reader there.
+
+`AccessibilityInfo` also reads the user's other settings, and tells you when they change through `addEventListener`.
+
+| Setting | iOS | Android | What to do |
+| --- | --- | --- | --- |
+| Screen reader on | `isScreenReaderEnabled` | `isScreenReaderEnabled` | Keep toasts and other timed messages up until dismissed |
+| Reduce motion | `isReduceMotionEnabled` | `isReduceMotionEnabled` | Swap movement for a fade, see [Animations](/docs/rendering-and-state/animations) |
+| Bold Text | `isBoldTextEnabled` | Applied to fonts by React Native | Use a heavier weight of a custom font on iOS |
+| Reduce transparency | `isReduceTransparencyEnabled` | | Replace blur with a solid background |
+| More contrast | `isDarkerSystemColorsEnabled` | `isHighTextContrastEnabled` | Use stronger colours for text and borders |
+
+Don't build a second version of a screen for screen reader users. Use these to adjust details, not to swap the layout.
+
+## Testing it
+
+- **Use the app with the screen reader on.** Turn on VoiceOver or TalkBack, close your eyes if you can, and do one real task, such as signing in or buying something. Most problems show up in the first minute.
+- **Set the largest text size.** On iOS, Larger Text under Display & Text Size, with Larger Accessibility Sizes on. On Android, the font size setting at its maximum. Then go through every screen.
+- **Run an inspector.** Xcode's Accessibility Inspector works with the iOS Simulator, and Google's Accessibility Scanner app checks Android screens for missing names, small touch targets and low contrast.
+- **Query by role in tests.** React Native Testing Library's `getByRole("button", { name: "Like" })` only finds what a screen reader would, so tests written this way fail when a name or role goes missing.
+
+## Common pitfalls
+
+### The screen reader says only "button", or nothing
+
+VoiceOver stops on an icon button and says "button" with no name, or skips it. The button holds only an icon, so there's no text to build a name from. **Give every control without visible text an `aria-label`, and a `role` if it isn't a platform control.**
+
+### Swiping through a list stops on every piece of text
+
+Each row takes three or four swipes: the name, then the time, then a badge. The row is a plain `<View>`, so each `<Text>` in it is its own element. **Make each row one element with `accessible` or a `<Pressable>`, and give it a name that reads the row in a useful order.**
+
+### A button inside a row can't be reached
+
+After grouping a row, the screen reader reads the row but never stops on its delete or share button. On iOS a grouped element's children aren't separate elements. **Offer the button as one of the row's `accessibilityActions`, or keep it outside the grouped view.**
+
+### An image with `alt` is silent on iOS
+
+A product photo from `expo-image` has an `alt`, and TalkBack reads it, but VoiceOver skips it. `expo-image` only makes the image an element on iOS when `accessible` is set. **Add `accessible` next to `alt` on every `expo-image` that shows content.**
+
+### Text is cut off at large text sizes
+
+Labels are cut short or run into the next row for users who've raised their text size. The rows and buttons have a fixed `height`, or the text has `numberOfLines={1}`. **Use `minHeight` instead of `height`, let text wrap, stack side-by-side items when `fontScale` is large, and test at the largest size.**
+
+### The screen reader reads the screen behind a popup
+
+A popup you built from views is open, but swiping moves past it onto the screen underneath. To the screen reader it's just more views on the same screen. **Use a sheet or `Modal`, which keep the screen reader inside. If you must build your own, set `aria-modal` on it for iOS and `importantForAccessibility="no-hide-descendants"` on the content behind it for Android.**
+
+### An announcement isn't spoken on Android
+
+`AccessibilityInfo.announceForAccessibility` works on iOS, but TalkBack on a newer Android phone says nothing. Android 16 deprecated the announcement event, and TalkBack may ignore it. **On Android, put the message in a `<Text>` with `aria-live="polite"` instead.**
+
+<WhatThisReplaced>
+
+At first each platform had its own props: `accessibilityTraits` on iOS and `accessibilityComponentType` on Android, sent over [the bridge](/docs/history/the-bridge) and set on the same kind of native views. In 2018 React Native replaced them with `accessibilityRole` and `accessibilityStates` for both platforms, and 0.62 swapped `accessibilityStates` for the `accessibilityState` object. React Native 0.71, in January 2023, added the web's `role` and `aria-*` props on top. The renderer changed with the New Architecture, but what a screen reader reads didn't: the same UIKit properties and Android node info. Props and settings keep being added, such as Android's Bold Text support, so check the docs for the version you use.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Images and Icons" href="/docs/native-ui/images-and-icons" description="Loading, caching and the system icons a label goes on." />
+  <Card title="Sheets, Modals and Menus" href="/docs/native-ui/sheets-modals-and-menus" description="Popups that keep the screen reader inside them." />
+  <Card title="Animations" href="/docs/rendering-and-state/animations" description="Following the reduce motion setting." />
+  <Card title="Host Components" href="/docs/foundations/host-components" description="The native views a screen reader reads." />
+</Cards>
+
+## Sources
+
+- [Accessibility](https://reactnative.dev/docs/accessibility), React Native docs (`role`, `aria-*`, `accessible`, `accessibilityActions`, `aria-live`, `aria-modal`, `importantForAccessibility`)
+- [AccessibilityInfo](https://reactnative.dev/docs/accessibilityinfo), React Native docs (settings, events, `announceForAccessibility`, `sendAccessibilityEvent`)
+- [Text](https://reactnative.dev/docs/text), React Native docs (`allowFontScaling`, `maxFontSizeMultiplier`, `dynamicTypeRamp`)
+- [react-native 0.88.1](https://www.npmjs.com/package/react-native), npm (iOS size multipliers 0.823 to 3.571, `dynamicTypeRamp` through `UIFontMetrics`, Android text in scaled pixels and the font weight adjustment, label built from children, `Switch` role, Android announcements sent as `TYPE_ANNOUNCEMENT`, platform of each prop)
+- [expo-image 58.0.19](https://www.npmjs.com/package/expo-image), npm (`alt` sets the label, `accessible` defaults to false and sets `isAccessibilityElement` on iOS)
+- [Non-linear font scaling to 200%](https://developer.android.com/about/versions/14/features), Android 14 features
+- [AccessibilityEvent](https://developer.android.com/reference/android/view/accessibility/AccessibilityEvent), Android reference (`TYPE_ANNOUNCEMENT` deprecated in API level 36)
+- [Make apps more accessible](https://developer.android.com/guide/topics/ui/accessibility/apps), Android Developers
+- [Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility), Apple Human Interface Guidelines (touch targets, Dynamic Type)
+- [isBoldTextEnabled](https://developer.apple.com/documentation/uikit/uiaccessibility/isboldtextenabled), Apple Developer documentation
+- [Accessibility Inspector](https://developer.apple.com/documentation/accessibility/accessibility-inspector), Apple Developer documentation
+- [Overview of Accessibility Nutrition Labels](https://developer.apple.com/help/app-store-connect/manage-app-accessibility/overview-of-accessibility-nutrition-labels), App Store Connect Help
+- [European Accessibility Act](https://commission.europa.eu/strategy-and-policy/policies/justice-and-fundamental-rights/disability/union-equality-strategy-rights-persons-disabilities-2021-2030/european-accessibility-act_en), European Commission
+- [How to disable system's bold text accessibility setting in iOS?](https://github.com/react/react-native/issues/19158), React Native issue (the system font follows Bold Text)
