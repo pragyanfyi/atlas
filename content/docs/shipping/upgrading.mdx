@@ -2,3 +2,208 @@
 title: "Upgrading"
 description: "Upgrading React Native and the Expo SDK, and why it got easier."
 ---
+
+Upgrading means moving your app to a newer React Native version. In an Expo app you do it by moving to a newer Expo SDK, which comes with one React Native version, a matching React version, and versions of every Expo package tested together.
+
+An upgrade isn't only a change to `package.json`. It also changes the native projects in `ios/` and `android/`, the native code inside your libraries, and the versions of Xcode, the Android SDK and Node needed to build them. Because native code changes, an upgrade always reaches users as a new store build, never as an over-the-air update.
+
+<Rule>Every upgrade changes native code as well as JavaScript, so move one version at a time, check your native libraries before you start, and ship the result as a new store build that users have to install.</Rule>
+
+<HelpsToKnow>
+
+- [Native Code in Your App](/docs/foundations/native-code): the JavaScript bundle and the native binary, and why native changes need a new build.
+- [Continuous Native Generation](/docs/expo/continuous-native-generation): `ios/` and `android/` as generated output instead of files you edit.
+- [Expo Update](/docs/expo/expo-update): runtime versions, and which builds an update can reach.
+- [Versions in the Wild](/docs/shipping/versions-in-the-wild): what happens to users who stay on an older build.
+
+</HelpsToKnow>
+
+## Why it exists
+
+You could keep an app on the React Native version it shipped with. For a while, nothing would go wrong. Then several things start pushing:
+
+- **The stores move on.** Apple requires uploads to be built with a recent Xcode, and Google Play requires a recent target Android API level. Older React Native versions don't support the newer tools, so after a year or two a small fix can't be uploaded until you upgrade. [After You Ship](/docs/shipping) has the current deadlines.
+- **Support ends.** React Native maintains the latest three minor versions. With about six releases a year, a version stops getting fixes roughly six months after it ships.
+- **Libraries move on.** Library authors test against recent React Native versions and drop old ones. A fix you need in a library often comes only in a version that needs a newer React Native.
+- **The platforms change.** New OS versions change behaviour, and support for them arrives in new React Native and Expo releases. React Native 0.88, for example, added support for iOS's scene-based app lifecycle, which its announcement says apps built with Xcode 27 will need in order to launch.
+
+Upgrading was famously painful, and part of that is still true. Each upgrade touches three layers at once: JavaScript, native projects and build tools. A problem in any one of them shows up as a failed build or a crash at launch, often far from the change that caused it.
+
+## When you don't need this
+
+- **Patch releases.** Moving from 0.88.0 to 0.88.1, or to a newer patch of the same Expo SDK, brings only fixes, with no template changes or removed APIs. You still need a new build if native code changed, but there's nothing to plan. `npx expo install --fix` picks up the patches that match your SDK.
+- **An app you're about to retire.** If you won't upload it again, the store deadlines don't reach it. Installed copies keep working, though on Google Play an app that falls too far behind stops showing up for new users on newer Android versions.
+
+## How it works
+
+<Diagram
+  name="shipping/upgrading/what-an-upgrade-changes"
+  alt="Three dashed bands. JavaScript packages, in package.json: four orange boxes, expo SDK 57 to 58, react-native 0.86 to 0.88, react 19.2 to 19.3, every library to a matching version. Native projects, ios/ and android/: three green boxes, ios/ from the new template now with a SceneDelegate, android/ from the new template, each library's own native code. Tools that build it: three grey boxes, Xcode 26.4 or later, Android SDK 37 to compile, Node 22.13 or later. A blue box below says: all three reach users only in a new store build, with a new runtime version. Phones below the new minimum iOS or Android version stay on the old build. Caption: orange is JavaScript, green is native code, grey is outside the app. Versions are for Expo SDK 58."
+/>
+
+An upgrade moves three layers together, and each one can break in its own way.
+
+### The JavaScript packages
+
+React Native's versions all start with `0.`, so the middle number is the one that matters. A new **minor** version, like 0.87 to 0.88, can add features and make breaking changes. A **patch**, like 0.88.0 to 0.88.1, only fixes bugs. Each minor version names the React version it needs: React Native 0.88 needs React 19.3.
+
+Breaking changes are listed in each release's blog post and in the changelog, and they've become rare. React Native 0.83, 0.86 and 0.88 shipped with no user-facing breaking changes at all. What still changes in most releases is **deprecations**: an API is marked for removal and warns when you use it. React Native's versioning policy keeps a deprecated API for at least the next release, so an API deprecated in 0.86 is still there in 0.87 and can go no sooner than 0.88.
+
+An Expo SDK targets one React Native version, usually the latest when the SDK is released. Not every React Native version gets its own SDK:
+
+| Expo SDK | React Native | React |
+| --- | --- | --- |
+| 58 | 0.88 | 19.3 |
+| 57 | 0.86 | 19.2 |
+| 56 | 0.85 | 19.2 |
+| 55 | 0.83 | 19.2 |
+
+So upgrading one Expo SDK can mean moving across two React Native versions at once. Expo handles that step in its own packages, and its changelog for each SDK lists what you need to do in your app.
+
+### The native projects
+
+A new React Native version usually comes with a new **template**: the `ios/` and `android/` projects a new app starts from. Changes to the template are changes your app needs too, like new build settings, a new minimum OS version, or new startup code.
+
+React Native 0.88's template is a typical example. It moves the app's startup from `AppDelegate` into a new `SceneDelegate.swift` and adds a scene entry to `Info.plist`. How that reaches your app depends on who owns the native folders:
+
+- **With [Continuous Native Generation](/docs/expo/continuous-native-generation)**, the folders are generated. You delete them, or run `npx expo prebuild --clean`, and the next build makes them again from the new SDK's template, with your app config and config plugins applied on top.
+- **With the folders in git**, you apply the changes yourself. The [Upgrade Helper](https://react-native-community.github.io/upgrade-helper/) shows every file that changed between two React Native versions of the template, as a diff to copy into your project. Expo's [native project upgrade helper](https://docs.expo.dev/bare/upgrade/) does the same between Expo SDK versions.
+
+The more your native projects differ from the template, the more of that diff you have to merge by hand. That's most of what made upgrades hard, and why generating the folders made them easier.
+
+### Native libraries
+
+Every library with native code is compiled against React Native's native APIs. A version of the library built for an older React Native may fail to compile, fail at launch, or keep working only through the [interop layers](/docs/new-architecture/interop-layers), which a future release will remove.
+
+So the libraries are the part of an upgrade to check first:
+
+- **Expo packages** follow the SDK. `npx expo install --fix` moves each one to the version made for your new SDK, along with community libraries Expo knows about, like Reanimated and Gesture Handler.
+- **Other libraries** have to be checked one by one. The library's changelog or README says which React Native versions it supports. [React Native Directory](https://reactnative.directory) shows whether a library supports the New Architecture and whether it's still maintained, and `npx expo-doctor` checks your dependencies against it on SDK 52 and later.
+- **Unmaintained libraries** are the real risk. A library that hasn't had a release in a year is unlikely to get one for the next React Native version. Replace it before the upgrade that breaks it, not during.
+
+Since 0.82, the New Architecture can't be turned off. Upgrading an app from before that means every native library has to support it or work through interop. [Timeline](/docs/history/timeline) covers when each piece became required.
+
+### The build tools
+
+Each version also needs newer tools to build. For Expo SDK 58 and React Native 0.88:
+
+| | Needs |
+| --- | --- |
+| Xcode | 26.4 or later for Expo SDK 58. React Native 0.88 alone needs 16.1, but App Store uploads need Xcode 26 anyway. |
+| Android | Compiles against Android SDK 37 and targets API level 36 |
+| Node | 22.13 or later |
+| Java | JDK 17 |
+
+On your own computer, that can mean updating Xcode or Android Studio before the new version builds at all. `npx expo-doctor` checks your Xcode version against the SDK. Cloud builds pick an image with matching tools for each SDK.
+
+## Upgrading step by step
+
+<Diagram
+  name="shipping/upgrading/one-version-at-a-time"
+  alt="Four boxes across the top: before, the old API works; release N, deprecated, warns; release N+1, still there, warns; release N+2, the old API is gone, in red. Below, a band labelled one version at a time: your app on the old API, an arrow to a blue box, you see the warning and switch to the new API, an arrow to already on the new API, an arrow to builds and runs. A band labelled several versions at once: your app on the old API, a long red arrow past grey text, skipped: the warnings never showed, to a red box, fails to build or run, with no warning first. A blue box below says: a deprecated API stays for at least one more release before it can be removed. Moving one version at a time means every removal was a warning first. Caption: orange is React Native and your JavaScript, red is what breaks, blue is where you fix it."
+/>
+
+Expo recommends moving one SDK at a time, and the same reasoning holds for React Native versions. Each step has a short list of changes, and its release notes describe exactly those. When something breaks, you know which step broke it. And every API removed in a step was deprecated in an earlier one, so you saw its warning while it still worked.
+
+Jumping several versions at once gives you every change together, with the warnings that would have explained them skipped. If you're far behind, it's still faster to go one step at a time, building and running the app after each, than to debug all of them at once.
+
+For each step:
+
+1. **Read the release notes** for the version you're moving to: the React Native blog post's breaking changes and deprecations, or the Expo SDK changelog and its "Upgrading your app" section.
+2. **Check your native libraries** for versions that support the new release, and decide what to do about the ones that don't.
+3. **Upgrade on a branch**, so the app on `main` keeps building while you work.
+4. **Update the packages and the native projects** for that step.
+5. **Fix the build, then the warnings.** New deprecation warnings are the next step's breaking changes.
+6. **Test a release build on both platforms**, including a phone or simulator on the oldest OS version you support. Some problems only appear in release builds, and some only on old OS versions.
+
+In an Expo app, a step looks like this:
+
+```sh title="Moving from SDK 57 to SDK 58"
+npm install expo@^58.0.0    # the new SDK, and with it React Native 0.88
+npx expo install --fix      # every library at the version made for SDK 58
+npx expo-doctor             # versions, libraries, Xcode and store targets
+npx expo prebuild --clean   # with CNG: fresh ios/ and android/ from the new template
+```
+
+In a React Native app without Expo, you install the versions the Upgrade Helper shows for the step, apply the rest of its diff to your native projects, and install the CocoaPods again:
+
+```sh title="Moving from 0.87 to 0.88 without Expo"
+npm install react-native@0.88.1 react@19.3.0
+# apply the Upgrade Helper's diff for 0.87.x to 0.88.1, then:
+cd ios && bundle exec pod install
+```
+
+When builds fail for reasons that don't make sense, clear the caches before anything else: Metro's with `npx expo start --clear` or `npx react-native start --reset-cache`, and the native ones by generating the folders again, or by deleting `ios/Pods` and `android/build` in a project that keeps its folders.
+
+## What changes for users
+
+An upgrade is invisible to users until it ships, and then it changes who can run your app.
+
+**It needs a new build.** The native code changed, so the upgrade can't travel in an over-the-air update. It gets a new runtime version, and updates published from it go only to builds made after it. Users get it as they install the new build from the store, over days and weeks.
+
+**It can raise the minimum OS version.** When a release needs a newer iOS or Android version, phones below it can't install your next build, and they stay on the last one that supported them. The recent raises:
+
+| Release | Minimum iOS | Minimum Android |
+| --- | --- | --- |
+| React Native 0.76, Expo SDK 52 | 15.1, up from 13.4 | 7, API level 24, up from 6 |
+| Expo SDK 56 | 16.4, up from 15.1 | 7, API level 24 |
+| Expo SDK 58, React Native 0.88 | 16.4 in Expo, 15.1 in React Native alone | 7, API level 24 |
+
+Before an upgrade that raises a minimum, check how many of your users are below it in App Store Connect, Play Console or your analytics. Those users don't lose the app, but they won't get anything you ship after it. [Versions in the Wild](/docs/shipping/versions-in-the-wild) covers supporting them, and keeping them out of a forced update they can't install.
+
+**It's a good moment to roll out slowly.** An upgrade changes more native code than any feature, so a phased release on iOS and a staged rollout on Android let you watch crash reports from a small share of users before everyone has it.
+
+## Common pitfalls
+
+### The build fails in a library after upgrading
+
+The upgrade itself went fine, but the native build fails inside a library, or the app crashes at launch with an error from one. The library's installed version was built for the old React Native. **Run `npx expo install --fix` to move known libraries to matching versions, check the rest for a version that supports the new release, and replace the ones that have none.** Do this before upgrading, not after.
+
+### A jump of several versions breaks everything at once
+
+You're upgrading a year of releases in one go, and the build fails in a dozen places with errors that don't point anywhere useful. The changes of every version arrived together, including removals whose warnings you never saw. **Go back and move one version at a time, making each one build and run before the next.**
+
+### An update crashes on builds made before the upgrade
+
+After upgrading, an over-the-air update starts crashing on users' phones, but only for users who haven't installed the new build. The runtime version didn't change, so the update, built for the new React Native, went to builds with the old native code. This happens with the `appVersion` policy when the upgrade ships without a new `version`. **Raise the app version with every upgrade, or use the `fingerprint` runtime version policy, which changes on its own when native code does.** [Expo Update](/docs/expo/expo-update) covers both.
+
+### A native change disappears after upgrading
+
+Something you changed in Xcode or Android Studio, like a setting or a line of startup code, is gone after the upgrade. Generating the native projects again from the new template replaced it. **Move every native change into your app config or a config plugin, so it's applied to each new template.** [Config Plugins](/docs/expo/config-plugins) covers how.
+
+### The new build won't install on some users' phones
+
+After the upgrade shipped, some users say the store has no update for them, or new users can't install the app at all. The upgrade raised the minimum iOS or Android version above what their phones run. **Check the share of users below the new minimum before upgrading, and don't force those users to update.** [Versions in the Wild](/docs/shipping/versions-in-the-wild) covers what to show them.
+
+### Imports from inside react-native start warning
+
+After upgrading, imports like `react-native/Libraries/...` print deprecation warnings in the console and in ESLint. React Native 0.80 deprecated deep imports, and they're due for removal in a future release. **Import from `react-native` itself.** When a library does it, update the library.
+
+<WhatThisReplaced>
+
+For years, upgrading React Native meant merging. The `react-native upgrade` command copied the new template over your project and asked, file by file, whether to overwrite your changes or keep them without the update. In December 2016, `react-native-git-upgrade` used git to merge the old and new templates into your project, leaving conflicts to fix by hand. From 2019, the Upgrade Helper showed the template's changes between any two versions as a diff, which is still how projects with their own native folders upgrade.
+
+What changed upgrades most was not keeping the native folders at all. Expo's prebuild, added in SDK 41 in 2021, generates them from the new template on every upgrade, so there's nothing to merge. Since then, React Native has also cut down what changes between versions, with releases that have no user-facing breaking changes. [Expo Is the Default](/docs/expo) tells the before and after, and [Timeline](/docs/history/timeline) covers the move to the New Architecture, the biggest upgrade most apps have made.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Continuous Native Generation" href="/docs/expo/continuous-native-generation" description="Native projects generated from your app config, and upgrading them." />
+  <Card title="Interop Layers" href="/docs/new-architecture/interop-layers" description="How old libraries keep working, and why that won't last." />
+  <Card title="Expo Update" href="/docs/expo/expo-update" description="Runtime versions, and why an upgrade can't travel in an update." />
+  <Card title="Native Code in Your App" href="/docs/foundations/native-code" description="Why anything that changes native code needs a new build." />
+</Cards>
+
+## Sources
+
+- [Upgrading to New Versions](https://reactnative.dev/docs/upgrading), React Native docs (Expo projects one SDK at a time, Upgrade Helper steps)
+- [Releases Overview](https://reactnative.dev/releases) and [Versioning Policy](https://reactnative.dev/releases/versioning-policy), React Native (latest three minor series supported, release dates, what counts as a breaking change, deprecated APIs kept for at least the following release)
+- [React Native 0.88](https://reactnative.dev/blog/2026/10/19/react-native-0.88), React Native blog (no user-facing breaking changes, the third such release after 0.83 and 0.86, SceneDelegate support and the Xcode 27 requirement, Upgrade Helper)
+- [Moving Towards a Stable JavaScript API](https://reactnative.dev/blog/2025/06/12/moving-towards-a-stable-javascript-api), React Native blog (deep imports deprecated in 0.80)
+- [Easier Upgrades Thanks to Git](https://reactnative.dev/blog/2016/12/05/easier-upgrades), React Native blog (`react-native upgrade` overwriting files, `react-native-git-upgrade`)
+- [Upgrade Helper](https://react-native-community.github.io/upgrade-helper/), React Native Community
+- [Upgrade Expo SDK](https://docs.expo.dev/workflow/upgrading-expo-sdk-walkthrough/) and [Native project upgrade helper](https://docs.expo.dev/bare/upgrade/), Expo docs (one SDK at a time, `expo install --fix`, `expo-doctor`, SDK changelogs)
+- [Expo SDK reference](https://docs.expo.dev/versions/latest/), Expo docs (React Native version per SDK, minimum Android and iOS versions, Xcode versions)
+- `react-native` 0.88.1 and 0.75.5 to 0.76.0 on npm (minimum iOS and Android versions, minimum Xcode, Node, JDK 17), and `expo-doctor` 1.21.9 (React Native Directory check on by default from SDK 52, Xcode and store target checks)
