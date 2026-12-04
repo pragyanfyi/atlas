@@ -2,3 +2,245 @@
 title: "Measuring Performance"
 description: "What to measure, and which tools to use."
 ---
+
+Measuring performance means turning "it feels slow" into a number: how long a screen takes to show its content, how many frames were missed while a list scrolled, how long a tap waited for an answer. Then it means finding which thread was busy at that moment, and with what.
+
+There are two places to measure. In the lab, a phone sits on your desk with a profiler attached, and you repeat the same steps until you understand them. In the field, the numbers come from users' phones, and they tell you what's slow for the people who actually use the app.
+
+<Rule>Judge speed only in a release build on a slow phone, find out which thread is busy before you change any code, and confirm each fix by measuring the same thing the same way before and after.</Rule>
+
+<HelpsToKnow>
+
+- [Threads](/docs/foundations/threads): the main thread and the JavaScript thread, and why a busy one delays everything behind it.
+- [Development and Release Builds](/docs/foundations/development-and-release-builds): why JavaScript runs much slower in the build you develop with.
+- [What a Render Costs](/docs/rendering-and-state/render-cost): what a render does on the JavaScript thread, and how to see which components render.
+
+</HelpsToKnow>
+
+## Why it exists
+
+How fast an app feels depends on who's holding it. On a recent phone, a slow screen still opens quickly enough that you don't notice. In a development build, everything is slow, so you can't tell which slowness is real. Neither tells you what users get.
+
+Guessing also tends to fix the wrong thing. A list stutters, so you memoize its rows, but the stutter came from decoding large images on the main thread, and memoizing only changes the JavaScript thread. Nothing improves, and the code is harder to read. A number taken before and after the change would have told you within minutes.
+
+A number also lasts. You can compare it between builds, between your phone and theirs, and between this release and the next, which is how you notice a screen getting slower before users write in about it.
+
+## When you don't need this
+
+If nothing feels slow on your slowest test phone in a release build, and the store dashboards show no problem with slow frames or startup, there's nothing to profile yet. Keep measuring the few flows that matter most, like startup and your main list, once per release so you see when they change.
+
+Don't profile code that isn't slow. A component that renders in 2 ms doesn't get faster in a way anyone can feel.
+
+## How it works
+
+Every measurement goes round the same small loop. The parts that change are which build you measure in and which tool you use.
+
+<Diagram
+  name="shipping/measuring-performance/the-measuring-loop"
+  alt="Four boxes in a row joined by blue arrows: pick one thing users feel, a scroll, a screen, a tap, in grey; measure it in a release build on a slow phone, several runs, in green; which thread was busy, in blue; fix that one thing, in orange. A blue arrow from the last box returns to the second, labelled measure again, the same way. Under which thread was busy, two arrows lead to two boxes: JavaScript thread, record a trace in a development build to see which component or function, times run slow, orange and dashed; and main thread, record a native profiler in the release build, Instruments or Android Studio, green. A blue box below says: a release build tells you how slow it is, a development build only tells you where to look. Change one thing at a time, so the next number tells you whether it helped. Caption: green is measured in a release build, what users run. Dashed is a development build, where every time is slower than users see."
+/>
+
+1. **Pick one thing users feel.** Not "the app is slow", but "the feed stutters when it scrolls fast" or "the product screen takes two seconds to show prices". The next section lists what to measure for each.
+2. **Measure it in a release build, on a slow phone.** Repeat the same steps several times and write the numbers down. This is your baseline.
+3. **Find which thread was busy.** A busy JavaScript thread and a busy main thread look different on screen and need different fixes. A trace shows which one it was.
+4. **Find what it was busy with.** For the main thread, a native profiler running against the release build shows the native functions. For the JavaScript thread, a trace recorded in a development build shows which components and functions took the time, slower than real, but in the right proportions.
+5. **Fix one thing, then measure again** the same way as the baseline. If the number didn't move, the change didn't help, whatever the code looks like.
+
+## What to measure
+
+Each thing users complain about has a number behind it, and the number tells you where to look.
+
+| What users feel | The number | Where it comes from |
+| --- | --- | --- |
+| The app takes a long time to open | Time from tapping the icon to the first frame, and to the first useful content | [App Startup](/docs/shipping/app-startup) covers it in full |
+| Scrolling or an animation stutters | Missed frames: frames that took longer than 16.7 ms at 60 Hz, or 8.3 ms at 120 Hz | Flashlight and Android Studio on Android, Instruments on iOS, and both stores' dashboards |
+| The screen freezes for a moment | Frames or main-thread work longer than about 250 ms | Hangs in Instruments and Xcode Organizer, frozen frames in Android vitals |
+| A tap answers late | Time from the touch to the frame that shows the result | `event` entries from `PerformanceObserver`, and traces |
+| Everything waits on JavaScript | JavaScript work that runs 50 ms or longer without a break | `longtask` entries from `PerformanceObserver`, and traces |
+| A screen is slow to fill | Time from navigating to the content being on screen | Your own `performance.mark` and `performance.measure` |
+
+The numbers for frames come from the display. A phone draws a new frame 60 times a second, or 120 on many newer phones, and a frame that isn't ready by its deadline is skipped, so the last one stays on screen. One missed frame is barely visible. Several in a row are the stutter users notice. [Two Kinds of Updates](/docs/rendering-and-state) covers how a slow render turns into missed frames.
+
+## Setting up a fair measurement
+
+A measurement is only useful if the next one can be compared with it. Most bad numbers come from the setup, not the tools.
+
+- **A release build.** Development builds run your JavaScript from Metro without the build-time Hermes compilation, with extra checks in React and React Native, so they're several times slower and slow in different places. [Development and Release Builds](/docs/foundations/development-and-release-builds#which-build-is-which) covers how to run a release build on your own phone.
+- **A slow phone.** Keep an older or cheaper Android phone for this. If it's smooth there, it's smooth for nearly everyone. The iOS Simulator and the Android Emulator run on your computer's processor, so their speed says nothing about a phone.
+- **The same steps every time.** Write down the steps, or better, script them, so each run scrolls the same distance and taps the same buttons. A test tool like Maestro can drive the app for you.
+- **Several runs.** Numbers move from run to run as the phone heats up and other apps do their work. Run each measurement several times and compare the middle values, not the best one.
+- **Nothing else attached.** A debugger or a profiler recording in detail slows the app down. Measure the number with the lightest tool, then record a detailed trace only to find the cause.
+
+Remove `console.log` calls from release builds too, because they still run there and cost JavaScript thread time. [Development and Release Builds](/docs/foundations/development-and-release-builds#consolelog-slows-down-the-release-build) covers how.
+
+## Finding the busy thread
+
+The first question is always which thread was busy when the frame was missed. The answer splits the problem in two.
+
+<Diagram
+  name="shipping/measuring-performance/reading-a-trace"
+  alt="A trace with a row of 18 frame boxes at the top and two dashed rows below: main thread, where frames are drawn, also called the UI thread; and JavaScript thread, named mqt_v_js on Android and com.facebook.react.runtime.JavaScript on iOS. A dashed vertical line splits the trace in two. On the left, all frames are drawn on time, the main thread does a small green piece of work each frame, and the JavaScript thread has one long orange block: a tap renders a long list, 140 ms. Below: scrolling stays smooth, but the tap's answer shows up 140 ms late. On the right, five frames are red, missed, above one long green block on the main thread: decode a large image, 90 ms. Below: every frame is missed, the screen freezes, scrolling too. A blue box says: start at a missed or late frame and look straight down. The busy row is the thread to fix: a busy JavaScript thread makes answers late, a busy main thread makes the whole screen stop. Caption: orange is JavaScript, green is native work, red is a frame that missed its deadline."
+/>
+
+- **The JavaScript thread is busy.** Scrolling and native animations stay smooth, because the main thread still draws every frame. What's late is anything JavaScript decides: the answer to a tap, a screen that should update, an animation driven from JavaScript. In a list, rows that haven't rendered yet show as blank space.
+- **The main thread is busy.** Frames are missed, so everything stops at once: scrolling, native animations, touches. The cause is native work: decoding a large image, measuring a lot of text, creating many views at once, or a native module doing slow work on the main thread.
+
+[Threads](/docs/foundations/threads) covers why the two behave so differently.
+
+### Perf Monitor, for a first look
+
+The quickest check is the Perf Monitor overlay, from the Dev Menu. It shows a UI frame rate and a JS frame rate, and the one that drops tells you which thread to look at. On Android it also counts missed frames, and on iOS it shows memory. [Threads](/docs/foundations/threads#how-to-see-it) covers how to open it.
+
+It only exists in development builds, so its numbers are inflated. Use it to choose a thread to look at, then measure in release.
+
+### Native profilers, for the real numbers
+
+Each platform's own profiler works against a release build and records every thread in the app, with the real timing.
+
+- **Android Studio Profiler.** Record a system trace ("Capture System Activities") while you repeat the slow steps. The trace shows a row per thread and each frame's timing, and it can be opened in [Perfetto](https://ui.perfetto.dev) for a closer look. The old standalone `systrace` tool was removed from the Android platform tools, so older guides that use it no longer work.
+- **Xcode Instruments.** Profile the app on a real iPhone. The Time Profiler template shows where each thread spends its time, and includes the Hangs instrument, which marks every moment the main thread stopped responding. The Animation Hitches template records frames that missed their deadline while you scroll or animate.
+
+Look for the JavaScript thread by name. Under the New Architecture it's `mqt_v_js` on Android and `com.facebook.react.runtime.JavaScript` on iOS. Older guides, and React Native's own profiling page, still call it `mqt_js`, the name it had under the old architecture.
+
+A native profiler shows you that the JavaScript thread was busy, and for how long, but not which of your functions it ran. Inside that thread it sees the Hermes engine's own functions. For your code, you need a JavaScript trace.
+
+### Flashlight, for a score you can compare
+
+[Flashlight](https://github.com/bamlab/flashlight) measures frame rate, CPU use per thread and memory on an Android phone, with nothing added to the app, so it works on any release build. `flashlight measure` shows live numbers while you use the app. `flashlight test` runs your test script several times, ten by default, and averages the results into one report:
+
+```sh title="Measuring a scripted flow"
+flashlight test \
+  --bundleId com.example.app \
+  --testCommand "maestro test scroll-feed.yaml" \
+  --resultsFilePath results.json
+
+flashlight report results.json
+```
+
+Run it before and after a change, and compare the two reports. It's Android only for now.
+
+<RepoCard owner="bamlab" repo="flashlight" />
+
+## Finding the cause in JavaScript
+
+Once you know the JavaScript thread is the busy one, the question is which code kept it busy.
+
+### The Performance panel
+
+From React Native 0.83, React Native DevTools has a Performance panel. Record, repeat the slow steps, then stop. The trace shows your JavaScript, React's render and commit work for each component, network requests and your own timing marks on one timeline. [What a Render Costs](/docs/rendering-and-state/render-cost#seeing-what-renders) covers the React panels that show which components render and why.
+
+JavaScript profiles only work in development builds, where every time is inflated. Read the trace for proportions, not milliseconds: if one component takes most of a 400 ms task in development, it's most of the task in release too. Fix it, then check the number in the release build.
+
+### Your own timing marks
+
+React Native implements part of the browser's Performance API, and it works in release builds. `performance.mark` records a moment, and `performance.measure` records the time between two marks:
+
+```tsx title="feed-screen.tsx"
+performance.mark("feed:open");
+
+function FeedScreen() {
+  const { data } = useQuery({ queryKey: ["feed"], queryFn: fetchFeed });
+
+  useEffect(() => {
+    if (data) performance.measure("feed:ready", "feed:open");
+  }, [data]);
+
+  // ...
+}
+```
+
+The marks show up in the Performance panel during development. In a release build, a `PerformanceObserver` receives them as they happen, along with entries React Native records for you:
+
+```ts title="perf-reporting.ts"
+const observer = new PerformanceObserver((list) => {
+  for (const entry of list.getEntries()) {
+    analytics.track("perf", {
+      type: entry.entryType,
+      name: entry.name,
+      ms: Math.round(entry.duration),
+    });
+  }
+});
+
+observer.observe({ entryTypes: ["measure", "longtask", "event"] });
+```
+
+- **`measure`** entries are yours.
+- **`longtask`** entries are pieces of JavaScript work that ran for 50 ms or longer without a chance to stop.
+- **`event`** entries time touches and other input events, from the moment the event happened to the next frame after your handler ran. By default only events that took 104 ms or longer are reported.
+
+Measure the same named things in the lab and in the field, so a number from your desk and a number from users' phones mean the same thing. Use `performance.now()` only to subtract one value from another: React Native counts it from when the phone started, not from when the app did.
+
+## Measuring on users' phones
+
+Lab numbers tell you whether a change helped. Field numbers tell you what users get, on phones and networks you don't have.
+
+### What the stores collect for you
+
+Both stores collect performance data from users who agreed to share it, with nothing added to the app.
+
+- **Android vitals**, in Play Console, reports slow frames (sessions where more than half the frames took longer than 16 ms), frozen frames (sessions where more than 0.1% of frames took longer than 700 ms), startup time and ANRs, broken down by app version and phone model. An ANR, "Application Not Responding", is the dialog Android shows when the app hasn't handled a touch for five seconds. The user-perceived ANR rate and crash rate are core vitals: above 0.47% and 1.09% of daily users, Google says an app is likely to be shown less on Google Play.
+- **Xcode Organizer** shows launch time, hang rate, hitches, memory and battery use, per app version. The hang rate is seconds per hour that the app didn't respond, counting only periods longer than 250 ms. The hitch rate is milliseconds of missed frames per second of scrolling or animation: Apple calls 10 ms/s or less good, and above 50 ms/s in need of immediate attention.
+
+Both group numbers by version, so you can see whether a release made things better or worse. They're also slow: the numbers cover days of use and arrive a day or more later, so they confirm a trend rather than catch a problem the moment it ships.
+
+### Reporting from inside the app
+
+For numbers about your own screens, and to see them sooner, the app has to report them.
+
+- **A monitoring service.** Sentry's React Native SDK records app start, slow and frozen frames, and stalls on the JavaScript thread for each screen, next to its crash reports. Firebase Performance Monitoring records custom traces and network requests. Both need their SDK in the app, and both work in release builds.
+- **Your own reporting.** The `PerformanceObserver` above can send the numbers you care about to any analytics you already use.
+- **MetricKit**, on iOS, hands the app a daily report of the previous day's metrics, and diagnostic reports for hangs and crashes, which a native module can forward to your server.
+
+When you read field numbers, look at the slow end, not the average. The average hides the users on the slowest phones, who are also the ones most likely to give up. Compare the 90th or 95th percentile, and split it by phone model and app version.
+
+## Common pitfalls
+
+### The fix made the development build faster, but not the release build
+
+The Performance panel showed a slow component, you fixed it, and the release build feels the same. Times in a development build are inflated unevenly, so what's slow there isn't always what's slow in release. **Measure in the release build before and after every fix, and use development traces only to decide where to look.**
+
+### Rows are memoized, and the list still stutters
+
+You made every row cheaper to render, and scrolling is no smoother. The missed frames came from the main thread, decoding large images or creating complex views, and memoizing only saves JavaScript thread time. **Find the busy thread in a trace first.** If it's the main thread, [Images and Icons](/docs/native-ui/images-and-icons) and [Lists](/docs/rendering-and-state/lists) cover the usual causes.
+
+### It's smooth on the simulator
+
+The Simulator or Emulator shows no missed frames, and users on Android report stutter. Both run on your computer's processor, which is much faster than a phone's. **Measure on a real phone, and keep an older Android phone for it.**
+
+### Each run gives a different number
+
+You measure once before a change and once after, and the difference is smaller than the gap between two runs of the same build. One run can't tell you anything. **Run each measurement several times with the same scripted steps, and compare the middle values.** `flashlight test` does this for you on Android.
+
+### The average looks fine, and users still complain
+
+The dashboard shows a healthy average, and reviews say the app is slow. The average is pulled down by users on fast phones. **Look at the 90th or 95th percentile, split by phone model**, and test on a phone like the ones at the slow end.
+
+## Related
+
+<Cards>
+  <Card title="Threads" href="/docs/foundations/threads" description="Why a busy main thread and a busy JavaScript thread look different on screen." />
+  <Card title="Development and Release Builds" href="/docs/foundations/development-and-release-builds" description="Running a release build on your own phone, and why development builds are slower." />
+  <Card title="What a Render Costs" href="/docs/rendering-and-state/render-cost" description="Seeing which components render, and why." />
+  <Card title="Debugging" href="/docs/shipping/debugging" description="React Native DevTools and native logs, and when each helps." />
+</Cards>
+
+## Sources
+
+- [Performance overview](https://reactnative.dev/docs/performance), React Native docs (Perf Monitor's two frame rates, test in release builds)
+- [Profiling](https://reactnative.dev/docs/profiling), React Native docs (Android Studio system traces, Perfetto, `systrace` removed, iOS Instruments)
+- [React Native DevTools](https://reactnative.dev/docs/react-native-devtools), React Native docs (Performance panel since 0.83)
+- [React Native 0.83](https://reactnative.dev/blog/2025/12/10/react-native-0.83), React Native blog (Performance panel, Web Performance APIs stable, `PerformanceObserver` in production builds)
+- [React Native 0.86](https://reactnative.dev/blog/2026/06/11/react-native-0.86), React Native blog (`event` entries default to a 104 ms threshold)
+- [performance](https://reactnative.dev/docs/global-performance) and [PerformanceObserver](https://reactnative.dev/docs/global-PerformanceObserver), React Native docs (supported entry types, `now()` counted from system boot)
+- [ReactInstance.kt](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/runtime/ReactInstance.kt) and [RCTJSThreadManager.mm](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/runtime/platform/ios/ReactCommon/RCTJSThreadManager.mm), React Native source (JavaScript thread names under the New Architecture)
+- [PerformanceEntryReporter.h](https://github.com/facebook/react-native/blob/main/packages/react-native/ReactCommon/react/performance/timeline/PerformanceEntryReporter.h), React Native source (the 50 ms long task threshold)
+- [Debugging and profiling tools](https://docs.expo.dev/debugging/tools/), Expo docs (JavaScript profiles only in debug builds)
+- [Flashlight](https://github.com/bamlab/flashlight) and [Flashlight docs](https://docs.flashlight.dev/), BAM (no setup in the app, `measure`, `test`, ten iterations by default)
+- [Slow rendering](https://developer.android.com/topic/performance/vitals/render) and [Android vitals](https://developer.android.com/topic/performance/vitals), Android Developers (slow and frozen frames, ANRs, core vitals and Play visibility)
+- [Monitor your app's technical quality with Android vitals](https://support.google.com/googleplay/android-developer/answer/9844486), Play Console Help (slow and frozen frame sessions, bad behavior thresholds)
+- [Analyzing the performance of your shipping app](https://developer.apple.com/documentation/xcode/analyzing-the-performance-of-your-shipping-app) and [Analyzing responsiveness issues in your shipping app](https://developer.apple.com/documentation/xcode/analyzing-responsiveness-issues-in-your-shipping-app), Apple Developer (Organizer metrics, hang rate over 250 ms)
+- [Understanding hitches in your app](https://developer.apple.com/documentation/xcode/understanding-hitches-in-your-app) and [Improving app responsiveness](https://developer.apple.com/documentation/xcode/improving-app-responsiveness), Apple Developer (hitch rate, Animation Hitches and Time Profiler templates, the Hangs instrument)
+- [MetricKit](https://developer.apple.com/documentation/metrickit), Apple Developer (daily metric reports, diagnostic reports)
+- [Tracing](https://docs.sentry.io/platforms/react-native/tracing/), Sentry docs (app start, slow and frozen frames, JavaScript stalls)
+- [Performance Monitoring](https://rnfirebase.io/perf/usage), React Native Firebase docs (custom traces, HTTP metrics)
