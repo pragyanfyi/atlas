@@ -2,3 +2,206 @@
 title: "Versions in the Wild"
 description: "Binary versions, JavaScript versions, and users on old builds."
 ---
+
+Once an app ships, its users don't all run the same version of it. Each phone has a binary, the build it installed from the store, and inside it the JavaScript that actually runs: either the bundle the build came with, or an over-the-air update it downloaded later. Across all your users, that's many pairs of binary and JavaScript at once, and every one of them opens the app, crashes in it and calls your server.
+
+None of them go away when you ship something new. A build reaches users over days and weeks, some phones never take it, and the old ones keep running until someone updates or deletes the app.
+
+<Rule>Every build you ship stays on some phones for months or years, so identify each install by its build and its update, keep your server working for every build you still support, and put a minimum version check in the app before you ever need it.</Rule>
+
+<HelpsToKnow>
+
+- [Native Code in Your App](/docs/foundations/native-code): the binary and the JavaScript bundle, and why only the bundle can change after a build.
+- [Expo Update](/docs/expo/expo-update): runtime versions, and which builds an update reaches.
+- [Expo Build and Submit](/docs/expo/expo-build-and-submit): where build numbers come from, and raising them on every build.
+- [Debugging](/docs/shipping/debugging): crash reports, and the source maps and symbols that make them readable.
+
+</HelpsToKnow>
+
+## Why it exists
+
+On your desk there's one version: the code you're working on. In the stores there's one too: the newest release. On users' phones there are dozens, for reasons you don't control.
+
+- **Store updates are slow and uneven.** Phones install app updates on their own schedule, often overnight when they're charging, and some users turn automatic updates off. A new build reaches most active users within a few weeks, and a long tail takes months or never updates at all.
+- **Some phones can't take the new build.** When a build raises the minimum iOS or Android version, phones below it stay on the last build that supported them. That happens every time a React Native or Expo SDK upgrade raises its own minimum.
+- **Updates only reach matching builds.** An over-the-air update goes only to builds with the same runtime version. Users on an older binary keep its JavaScript, and they don't get fixes published for the newer one.
+- **You roll out slowly on purpose.** Phased releases and staged rollouts hold a new build back from most users for days, so for a while you have two current versions by design.
+
+Every one of those versions talks to your server, and each has the bugs it had when it was built, including bugs in the React Native version and libraries inside it. A crash you fixed last month still arrives from builds that never got the fix.
+
+## When you don't need this
+
+- **Internal apps on managed phones.** When device management pushes every update and every phone is the same model, you decide when old builds go away.
+- **Apps with no server of their own.** Old builds still exist, but nothing on your side breaks them, so the server and minimum version parts of this page don't apply. Reading versions in crash reports still does.
+
+## How it works
+
+<Diagram
+  name="shipping/versions-in-the-wild/one-app-many-versions"
+  alt="Two columns. Binary from the store, on the left, holds three builds. Version 1.4.0, build 212, runtime 1.4.0, green, runs either the bundle inside the build or update 2, the newest, both orange, with the note: most users, soon. Version 1.3.0, build 195, runtime 1.3.0, green, runs the bundle inside the build or update 1, with the note: gets only updates for runtime 1.3.0. Version 1.2.0, build 180, last build for iOS 15, red, runs only the bundle inside the build, with the note: can't install a newer build. A blue box below says: the version users see, like 1.4.0, names only the binary. To know which code ran on a phone, you need its build number and the update it launched. Caption: green is a build from the store, orange is JavaScript, red is a build some phones can never leave."
+/>
+
+What a phone runs is two things stacked: a binary, and the JavaScript inside it. Each has its own way of being named.
+
+### The binary: version and build number
+
+Every build carries two numbers, set when it's built:
+
+| | Shown to users | Build number |
+| --- | --- | --- |
+| iOS | `CFBundleShortVersionString`, like `1.4.0` | `CFBundleVersion`, like `212` |
+| Android | `versionName`, like `1.4.0` | `versionCode`, a whole number like `212` |
+| Expo app config | `version` | `ios.buildNumber` and `android.versionCode` |
+
+The **version** is the one in the store listing. It's a label: nothing stops two builds from sharing it. The **build number** is what the stores use to tell builds apart. Each upload needs a new one, and on Android it must be higher than any before it, because Android refuses to install a build with a lower `versionCode` over a higher one. That's also why a store build can never go back: a user can't be moved to an older build, only to a newer one. [Expo Build and Submit](/docs/expo/expo-build-and-submit) covers raising build numbers automatically.
+
+### The JavaScript: which update launched
+
+An over-the-air update changes the JavaScript without changing either number. A phone showing version 1.4.0 can be running the bundle built into 1.4.0, or any update published for its runtime version since. So the version tells you which native code is on the phone, but not which JavaScript ran.
+
+With Expo Update, each update has an ID, and the app can read which one it launched. Together with the build, that names the exact code on the phone:
+
+```ts title="lib/running-version.ts"
+import * as Application from "expo-application";
+import * as Updates from "expo-updates";
+import { Platform } from "react-native";
+
+export const runningVersion = {
+  platform: Platform.OS,
+  version: Application.nativeApplicationVersion, // "1.4.0"
+  build: Application.nativeBuildVersion, // "212"
+  runtimeVersion: Updates.runtimeVersion, // "1.4.0"
+  updateId: Updates.isEmbeddedLaunch ? "embedded" : Updates.updateId,
+};
+```
+
+`isEmbeddedLaunch` is true when the app runs the bundle inside the build rather than a downloaded update. In a development build, `updateId` and `runtimeVersion` are `null`, because the JavaScript comes from Metro. `Platform.constants.reactNativeVersion` also tells you which React Native version the build was made with, which helps when a bug only exists in an older one.
+
+## How users move to a new build
+
+A new build doesn't replace the old one. It starts a migration, and you can watch it happen in App Store Connect and Play Console, which both show users by app version, and in your crash reporting service.
+
+Both stores let you slow the start on purpose:
+
+- **Apple's phased release** gives the update over seven days to a growing share of users with automatic updates on, starting at 1% and reaching everyone on day seven. Anyone can still update by hand from the App Store at any time. You can pause it, for up to 30 days in total.
+- **Google Play's staged rollout** offers the update to the percentage of users you choose, picked at random, and you raise the percentage when you're ready. Users outside it stay on the previous release. Halting it stops it reaching anyone new, and users who already got it keep it.
+
+Pausing or halting stops the spread, but it can't take a build back from phones that already have it. The fix for a bad build is always a newer one, or an update if the problem is in JavaScript.
+
+Then there are phones the new build can't reach. When a new build needs a newer iOS or Android than a phone has, the store won't install it there. On iOS, users who downloaded the app before can often still get the last version that supports their iOS from their purchase history, though not reliably, and new users on that iOS can't install it at all. On Android, a phone below the new build's minimum keeps the build it has. Either way, those users stay on that build until they change phones. [Upgrading](/docs/shipping/upgrading) covers when React Native and Expo raise their minimums.
+
+## Reading versions in reports
+
+A report without a version is a report about every build at once. Put both halves, build and update, on everything the app sends: crash reports, analytics and requests to your server.
+
+Crash reporting services group reports by **release**, usually the app version, and a **dist**, usually the build number. Sentry's React Native SDK also tags each report with the Expo update ID, channel and runtime version on its own when the app uses Expo Update. Each update needs its own source maps uploaded, separately from the build's, or its stack traces stay minified. [Debugging](/docs/shipping/debugging) covers source maps and symbols.
+
+For your own server, send the same values with every request:
+
+```ts title="lib/api.ts"
+import { runningVersion } from "./running-version";
+
+export function api(path: string, init: RequestInit = {}) {
+  return fetch(`https://api.example.com${path}`, {
+    ...init,
+    headers: {
+      ...init.headers,
+      "X-App-Platform": runningVersion.platform,
+      "X-App-Build": runningVersion.build ?? "unknown",
+      "X-App-Update": runningVersion.updateId ?? "none",
+    },
+  });
+}
+```
+
+The header names are yours to choose. What matters is that the server can count requests by build, so you can see who still calls an old endpoint before you change it, and answer old builds differently when you have to.
+
+## Keeping old builds working
+
+An old build calls your server exactly the way it was written to, and it can't learn anything new. So a server change is safe only if every build you support can live with it.
+
+- **Add, don't change.** New fields and new endpoints are safe. Renaming a field, removing one, or changing what a value means breaks every build that reads it. Old builds ignore fields they don't know, but they crash or misbehave when a field they expect is gone.
+- **Version what you have to break.** When a change can't be additive, put the new shape behind a new endpoint or version, and keep the old one until the builds that use it are gone. The build header tells you when that is.
+- **Remember what else old builds read.** Push notification payloads, deep links and remote config are read by old builds too. A notification that opens a screen an old build doesn't have does nothing at best.
+- **Decide how far back you support.** A support window, such as builds from the last 12 months or every build above a share of users, turns "can we remove this?" into a question with an answer.
+
+An over-the-air update can help here too. Builds that still match a runtime version you publish for get your newer JavaScript without a store update, including any minimum version check you add later. To fix an older runtime version, publish the update from the commit that build was made from, so the JavaScript matches the native code it runs on.
+
+## Making old builds update
+
+Sometimes an old build has to stop: it calls an endpoint you're removing, or it has a security bug. The store won't make users update, so the app has to do it itself.
+
+<Diagram
+  name="shipping/versions-in-the-wild/the-minimum-version-check"
+  alt="Two dashed bands. Your server holds a grey box: for each platform, minimum build 195, latest build 212. A blue arrow goes down into the band for the app, to an orange box: at launch and on return, compares its build number with the server's. Three arrows go from it to three boxes on the right: red, below the minimum: a screen that only links to the store; orange, below the latest: a prompt the user can dismiss; orange, current: carry on. A blue box below says: only builds that contain this check can be asked to update. Ship it in your first release, and raise the minimum only once the new build is out to everyone in both stores. Caption: grey is outside the app, orange is your JavaScript, red is the screen that stops the user."
+/>
+
+The usual way is a **minimum version check**. Your server publishes two numbers per platform: the lowest build it still accepts, and the latest build. At launch and whenever it returns to the foreground, the app compares its own build number with them. Below the minimum, it shows a screen that only links to the store. Below the latest, it can show a prompt the user is free to dismiss.
+
+```ts title="lib/version-check.ts"
+import * as Application from "expo-application";
+import { Platform } from "react-native";
+import { api } from "./api";
+
+type Policy = { minimumBuild: number; latestBuild: number };
+
+export async function checkVersion(): Promise<"blocked" | "outdated" | "current"> {
+  const res = await api(`/app-version/${Platform.OS}`);
+  if (!res.ok) return "current"; // never lock users out because the check failed
+  const policy: Policy = await res.json();
+  const build = Number(Application.nativeBuildVersion);
+  if (build < policy.minimumBuild) return "blocked";
+  if (build < policy.latestBuild) return "outdated";
+  return "current";
+}
+```
+
+Three things make this work:
+
+- **The check has to be in the build already.** A build without it can't be made to update. Ship it in your first release, even if the minimum stays at zero for years. For builds that shipped without it, the server can only refuse their requests, and they show whatever error screen they already have.
+- **Raise the minimum only when the new build can reach everyone.** During a staged rollout on Google Play, users outside the rollout can't get the new build, so a block screen leaves them with no way forward. Wait until the build is out to everyone on both stores.
+- **Don't block phones that can't update.** A phone whose iOS or Android version is below the new build's minimum can't install it. If you block those users, the screen should say that their phone is no longer supported, not tell them to update.
+
+On Android, Google Play also has an **in-app updates** API. An immediate update shows a full-screen flow the user must finish before using the app, and a flexible update downloads in the background while they keep going. Community libraries wrap it for React Native. iOS has nothing like it, so the app opens its App Store page with `Linking.openURL`.
+
+## Common pitfalls
+
+### Old builds break after a server deploy
+
+The new build works, but users on older builds see errors or crashes right after a backend release. The server renamed or removed a field, or changed a response, that old builds still read. **Make server changes additive, keep old endpoints until request counts by build show no supported build uses them, and test each server release against the oldest build you support.**
+
+### The block screen leaves users with no way out
+
+You raised the minimum build, and users write in that the store has no update for them. The new build was still in a staged rollout, or under review on one platform, or their phone's OS is too old for it. **Raise the minimum only after the new build is out to everyone on both stores, and show a "your phone is no longer supported" screen to phones that can't install it.**
+
+### You can't make an old build update
+
+You need an old build to stop, and it has no way to be told. It shipped before the app had a minimum version check. **Ship the check in your first release.** For builds that already lack it, an update can add it if their runtime version is one you still publish for. Otherwise the server can only refuse their requests.
+
+### A crash report doesn't match the code for its version
+
+The stack trace points to lines that don't do what the report says, though the version matches. The build ran an over-the-air update, so the JavaScript wasn't the code built into that version. **Report the update ID alongside the version and build, and upload source maps for every update you publish.**
+
+### A fix never reaches users on an older build
+
+You published a fix as an update, and users on an older build still hit the bug. Their build has a different runtime version, so the update was never sent to them. **Publish the fix for that runtime version too, from the commit that build was made from, or ask those users to update through the minimum version check.**
+
+## Related
+
+<Cards>
+  <Card title="Expo Update" href="/docs/expo/expo-update" description="Runtime versions, and which builds an update reaches." />
+  <Card title="Expo Build and Submit" href="/docs/expo/expo-build-and-submit" description="Build profiles, and raising build numbers on every build." />
+  <Card title="Debugging" href="/docs/shipping/debugging" description="Crash reports, source maps and debug symbols." />
+  <Card title="Native Code in Your App" href="/docs/foundations/native-code" description="Why a store build can change only by a new build." />
+</Cards>
+
+## Sources
+
+- [Release a version update in phases](https://developer.apple.com/help/app-store-connect/update-your-app/release-a-version-update-in-phases), Apple (seven days, users with automatic updates, manual updates any time, 30 days of pauses)
+- [Release app updates with staged rollouts](https://support.google.com/googleplay/android-developer/answer/6346149), Google Play Console Help (random users, halting) and [Staged releases](https://android-developers.googleblog.com/2018/09/staged-releases-allow-you-to-bring-new.html), Android Developers Blog (users get the previous version after a halt)
+- [Version your app](https://developer.android.com/studio/publish/versioning), Android developers (`versionCode` and `versionName`, no installs over a higher `versionCode`, `minSdk` blocks installation)
+- [In-app updates](https://developer.android.com/guide/playcore/in-app-updates), Android developers (immediate and flexible flows)
+- [Can users on old iOS versions download older versions of our app?](https://developer.apple.com/forums/thread/747138) and [How to allow new users download last compatible App version](https://developer.apple.com/forums/thread/6802), Apple Developer Forums (last compatible version only for users who downloaded the app before, no official documentation)
+- [`expo-application` reference](https://docs.expo.dev/versions/latest/sdk/application/) and [`expo-updates` reference](https://docs.expo.dev/versions/latest/sdk/updates/), Expo docs (`nativeApplicationVersion`, `nativeBuildVersion`, `updateId`, `isEmbeddedLaunch`, `runtimeVersion`)
+- [Platform](https://reactnative.dev/docs/platform), React Native docs (`Platform.constants.reactNativeVersion`)
+- [Releases](https://docs.sentry.io/platforms/react-native/configuration/releases/) and [Expo Updates](https://docs.sentry.io/platforms/react-native/guides/expo/manual-setup/expo/expo-updates/), Sentry docs (release and dist, automatic update ID, channel and runtime version tags), and [Using Sentry](https://docs.expo.dev/guides/using-sentry/), Expo docs
