@@ -1,4 +1,131 @@
 ---
-title: "Shipping"
-description: "Measuring, debugging and releasing a React Native app."
+title: "After You Ship"
+description: "What changes once your app is on users' phones, and why shipping is a loop, not a last step."
 ---
+
+Shipping an app means handing a release build to the App Store and Google Play, and from there to phones you'll never hold. From that moment, the app you work on and the app your users run are different things. They run a different build, on different hardware and networks, and often an older version than the one on your desk.
+
+Everything you see while you develop is the best case: a fast phone, good Wi-Fi, a debugger attached, and today's code. This section is about the rest: measuring what users actually get, finding out why it went wrong when you weren't there to see it, and changing an app that's already installed on thousands of phones.
+
+<Rule>Users run a release build of your app on phones, networks and versions you'll never see, so measure and debug in release builds, have the app report what happens on their phones, and treat every build you've shipped as one you still support.</Rule>
+
+<HelpsToKnow>
+
+- [Development and Release Builds](/docs/foundations/development-and-release-builds): what changes between the build you develop with and the one users run.
+- [Native Code in Your App](/docs/foundations/native-code): the binary and the JavaScript bundle, and why native changes need a new build.
+- [Expo Update](/docs/expo/expo-update): changing the JavaScript inside a build you've already shipped.
+
+</HelpsToKnow>
+
+## Why it's harder after you ship
+
+Most of what goes wrong in a shipped app is something you could have seen on your own phone, if your phone were theirs.
+
+<Diagram
+  name="shipping/index/your-phone-and-theirs"
+  alt="Two columns of boxes, five rows. On your desk, in grey: a development build with dev checks on; a recent phone; office Wi-Fi; a debugger, logs and the red error screen; today's code. On users' phones, in red: a release build, minified, with no dev checks; thousands of models, many older and slower; cellular, weak or missing; nothing, unless the app reports it, dashed; builds from months ago, still installed, dashed. Row labels on the left: build, phone, network, what you can see, version. A blue box below says: what you see on your desk is the best case. Shipping is finding out what happens on the right, without being there. Caption: grey is what you test on, red is what users have, and dashed is what you can't see unless the app tells you."
+/>
+
+- **It's a different build.** Users run a release build, which skips the development checks, runs ahead-of-time compiled Hermes bytecode, and fails differently when something throws. [Development and Release Builds](/docs/foundations/development-and-release-builds) covers what changes. A bug or a slowdown that only exists in one kind of build is common, so judge speed and behaviour in release.
+- **Their phones are slower than yours.** Developers tend to carry recent phones. Many of your users don't, especially on Android, where the range runs from flagships to phones with a fraction of the memory and a much slower processor. A screen that opens instantly for you can take seconds for them.
+- **You can't watch it happen.** On your desk, an error shows a red screen and a stack trace. On a user's phone, a JavaScript error or a native crash simply closes the app, and nobody tells you, unless the app reports it. Crash reports and performance numbers from real users are the only way to see the right-hand column.
+- **You can't take a build back.** Once a build is installed, it stays until the user updates. Store updates reach users over days and weeks, and some never update at all, so a fix doesn't end a bug, it starts a slow migration away from it.
+
+## When you don't need this
+
+Some apps never meet most of this section.
+
+- **Internal apps on managed phones.** When a company hands out the same phone model to every user and pushes updates through device management, you know the hardware and can make everyone update. Measuring on one of those phones tells you what users get.
+- **Prototypes and demos** that a few people install from a test link don't need crash reporting or a plan for old versions yet.
+
+Even then, test in a release build before anyone relies on it. That part never goes away.
+
+## The release loop
+
+Shipping isn't a last step. Every release goes round the same loop, and each page in this section covers one part of it.
+
+<Diagram
+  name="shipping/index/the-release-loop"
+  alt="Four boxes in a row joined by blue arrows. Measure where it's slow or crashing, orange, labelled Measuring Performance and App Startup. Find the cause in a release build, orange, labelled Debugging. Ship the fix as a new build or an update, grey, labelled Expo Build and Submit, Expo Update. Users move over slowly, red and dashed, labelled Versions in the Wild. A blue arrow returns from the last box to the first, labelled reports from every version still installed. Below, a green box: every few months, upgrade React Native and the Expo SDK, a new binary, so it goes round the same loop, labelled Upgrading. Next to it, a grey box: the stores set the deadline, Apple and Google raise the SDK they require every year. A blue box below says: nothing you ship reaches everyone at once, so the loop never stops. Each turn starts from what users' phones report, not from what yours shows. Caption: orange is your code, grey is outside the app, red is out of your control, green is a native change."
+/>
+
+1. **Measure.** Find out what's slow or crashing for users, in numbers, before guessing at a fix. [Measuring Performance](/docs/shipping/measuring-performance) covers what to measure and with which tools, and [App Startup](/docs/shipping/app-startup) covers the one number every user feels first.
+2. **Find the cause.** Reproduce it in a release build, and read the stack traces that come back from users' phones. [Debugging](/docs/shipping/debugging) covers React Native DevTools, native logs, and turning a minified stack trace back into your code.
+3. **Ship the fix.** A JavaScript-only fix can go out as an [update](/docs/expo/expo-update) to builds that are already installed. A native change needs a [new build](/docs/expo/expo-build-and-submit) through the stores.
+4. **Wait for users to move over.** Each build you've shipped keeps running somewhere. [Versions in the Wild](/docs/shipping/versions-in-the-wild) covers how many versions are out at once, how to roll out slowly, and how to make an old build stop talking to an API that's changed.
+
+Then the reports from every version still installed tell you where to start the next turn.
+
+## Two ways a change reaches users
+
+Which way a fix travels decides how fast it arrives and who gets it. The split comes from how an app is built: a native binary that the stores install, and a JavaScript bundle inside it. [Native Code in Your App](/docs/foundations/native-code) covers why.
+
+| | A new build | An update |
+| --- | --- | --- |
+| What it changes | Anything: native code, JavaScript, assets, permissions | Only JavaScript and assets |
+| How it gets there | Store review, then the store updates the app | The app downloads it from your update server |
+| How fast | Hours to days for review, then days to weeks for users to update | By default, on the launch after it downloads |
+| Who gets it | Users who update from the store | Only builds with the same runtime version |
+
+An update is faster, but it can only reach builds that already have the native code it needs. [Expo Update](/docs/expo/expo-update) covers runtime versions, and what happens when an update expects native code the build doesn't have.
+
+Both stores can also release a new build slowly. Apple's phased release reaches users who have automatic updates on over seven days, starting at 1%, and Google Play's staged rollout goes to the percentage you choose. Either one can be paused when the crash reports look wrong.
+
+## Why you can't stand still
+
+Even an app nobody's changing has to be rebuilt every year. The stores raise the SDK they require, and each new requirement means newer platform tools, which a React Native version from a few years ago doesn't support.
+
+- **Apple** requires every upload to be built with a recent Xcode and iOS SDK. Since April 28, 2026, that's Xcode 26 and the iOS 26 SDK.
+- **Google Play** requires new apps and updates to target a recent Android API level. From August 31, 2026, that's Android 16, API level 36. An existing app that falls behind stays installed for its users, but stops showing up for new users on newer Android versions.
+- **React Native** ships about six minor releases a year and supports the latest three, so a version is out of support after about six months.
+- **Expo** ships three SDK releases a year, each built on a recent React Native version.
+
+Upgrading one step at a time, soon after each release, is much less work than jumping several versions when a store deadline forces it. [Upgrading](/docs/shipping/upgrading) covers how, and why it got easier. These dates and numbers move every year, so check the stores' current requirements.
+
+## Where each part is covered
+
+| Page | What it covers |
+| --- | --- |
+| [Measuring Performance](/docs/shipping/measuring-performance) | What to measure, and which tools to use. |
+| [App Startup](/docs/shipping/app-startup) | What happens between tapping the icon and the first frame. |
+| [Debugging](/docs/shipping/debugging) | React Native DevTools and native logs, and when each helps. |
+| [Versions in the Wild](/docs/shipping/versions-in-the-wild) | Binary versions, JavaScript versions, and users on old builds. |
+| [Upgrading](/docs/shipping/upgrading) | Upgrading React Native and the Expo SDK, and why it got easier. |
+
+## Common pitfalls
+
+### It's fast on your phone, but users say it's slow
+
+You can't reproduce the slowness, so the reports sound wrong. You're testing a development build on a recent phone over Wi-Fi, and your users have none of the three. **Measure a release build on a slow Android phone, on a throttled network.** [Measuring Performance](/docs/shipping/measuring-performance) covers how.
+
+### Users say the app closes, and you have nothing to go on
+
+A user writes that the app "just closes", and there's no error anywhere. In a release build, an uncaught JavaScript error or a native crash ends the app without a word to you. **Add crash reporting before the first release, and upload source maps and native debug symbols with every build**, so each report has a stack trace you can read. [Debugging](/docs/shipping/debugging) covers both.
+
+### The fix shipped, but the crash reports keep coming
+
+You fixed a crash and released it, and the same crash keeps arriving for weeks. The reports come from builds that haven't updated yet, not from the new one. **Check which app version and update each report comes from before reopening the bug**, and look at the share of users still on the old build. [Versions in the Wild](/docs/shipping/versions-in-the-wild) covers reading versions in reports.
+
+### The store rejects an upload after a quiet year
+
+You go to ship a small fix to an app nobody's touched in a year, and the upload is rejected, or the build fails with the new Xcode. The store raised its SDK requirement, and your React Native version doesn't support the new tools. **Upgrade React Native and the Expo SDK at least once a year, without waiting for a fix to need it.** [Upgrading](/docs/shipping/upgrading) covers how.
+
+## Related
+
+<Cards>
+  <Card title="Development and Release Builds" href="/docs/foundations/development-and-release-builds" description="What changes between the build you develop with and the one users run." />
+  <Card title="Native Code in Your App" href="/docs/foundations/native-code" description="The binary and the bundle, and why native changes need a new build." />
+  <Card title="Expo Build and Submit" href="/docs/expo/expo-build-and-submit" description="Building in the cloud and sending builds to the stores." />
+  <Card title="Expo Update" href="/docs/expo/expo-update" description="Changing the JavaScript inside a build you've already shipped." />
+</Cards>
+
+## Sources
+
+- [Releases](https://reactnative.dev/docs/releases), React Native docs (release schedule, the latest three minor versions supported)
+- [Expo SDK reference](https://docs.expo.dev/versions/latest/), Expo docs (three SDK releases a year, the React Native version in each)
+- [Upcoming requirements](https://developer.apple.com/news/upcoming-requirements/), Apple Developer (Xcode 26 and the iOS 26 SDK for uploads since April 28, 2026)
+- [Release a version update in phases](https://developer.apple.com/help/app-store-connect/update-your-app/release-a-version-update-in-phases), App Store Connect Help (seven days, users with automatic updates on, pausing)
+- [Target API level requirements for Google Play apps](https://developer.android.com/google/play/requirements/target-sdk), Android Developers (API level 36 from August 31, 2026)
+- [Target API level requirements](https://support.google.com/googleplay/android-developer/answer/11926878), Play Console Help (what happens to existing apps that fall behind)
+- [Release app updates with staged rollouts](https://support.google.com/googleplay/android-developer/answer/6346149), Play Console Help
+- [Introduction to EAS Update](https://docs.expo.dev/eas-update/introduction/), Expo docs (updates only reach builds with compatible native code)
