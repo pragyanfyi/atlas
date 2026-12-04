@@ -2,3 +2,215 @@
 title: "Debugging"
 description: "React Native DevTools and native logs, and when each helps."
 ---
+
+Debugging a React Native app means finding out what the code actually did, and the code comes in two kinds. Your JavaScript runs in Hermes on the JavaScript thread. Native code, which includes React Native itself, the libraries you install and any Swift or Kotlin you write, runs on the main thread and on others. Each kind has its own tools, and neither set sees the other's code.
+
+The build matters too. A development build connects to your computer, so you can pause it, inspect it and watch its logs as it runs. A release build connects to nothing. What you get from it is what it wrote down: native logs on a phone you can plug in, and crash reports from everyone else's.
+
+<Rule>Pick the tool by where the code runs and which build it's in: React Native DevTools for JavaScript in a development build, Xcode or Android Studio for native code, and crash reports with source maps and debug symbols for release builds.</Rule>
+
+<HelpsToKnow>
+
+- [Threads](/docs/foundations/threads): the main thread and the JavaScript thread, and what each one runs.
+- [Native Code in Your App](/docs/foundations/native-code): what's native in an app, and where it comes from.
+- [Development and Release Builds](/docs/foundations/development-and-release-builds): what changes between the two, and how to run a release build on your phone.
+- [Metro and the Bundle](/docs/foundations/metro-and-the-bundle): the bundle, and the source maps that point back into your code.
+
+</HelpsToKnow>
+
+## Why it exists
+
+A bug rarely shows up where it starts. A wrong value in JavaScript can surface as a native crash, a native library can fail before any JavaScript runs, and an error that shows a red screen on your desk can close the app on a user's phone without a word. So the first question is never "what's wrong", it's "which side is it on, and which build".
+
+Each tool answers for one part. React Native DevTools sees every line of your JavaScript and nothing native. Xcode and Android Studio see native code and treat your JavaScript as React Native's own code running. Neither one connects to a release build. Start with the wrong tool and you find nothing, because that tool can't see where the problem is.
+
+## How it works
+
+<Diagram
+  name="shipping/debugging/what-each-tool-sees"
+  alt="A grid with two rows and two columns. Column headings: development build, release build. The first row is orange, your JavaScript, in Hermes on the JavaScript thread. In a development build: React Native DevTools: console, breakpoints, network, components. In a release build: crash report and source map: your file and line, after the fact. The second row is green, native code, on the main thread and others. In a development build: Xcode and Android Studio: native breakpoints, native logs. In a release build: crash report and debug symbols; native logs from a test phone. A blue box below says: DevTools connects only to a development build, and only sees JavaScript. Everything else you read from native tools, or from crash reports after it happened. Caption: orange is your JavaScript, green is native code. Each box names what shows you that part."
+/>
+
+- **JavaScript in a development build.** React Native DevTools connects to Hermes in the running app. You can read its console, stop at a breakpoint, step through code, and look at network requests, components and memory.
+- **Native code in a development build.** Xcode and Android Studio attach a native debugger to the app, and show the native log. Breakpoints in Swift, Objective-C, Kotlin or Java stop the app the same way they would in any native app.
+- **JavaScript in a release build.** Nothing connects. An uncaught error ends the app, and a crash report brings back a minified stack trace, which a source map turns back into your file and line.
+- **Native code in a release build.** A native crash report, read with the build's debug symbols. On a phone you can plug in, the native log also shows what happened just before.
+
+### How DevTools connects
+
+React Native DevTools doesn't run your code. It debugs Hermes on the phone, the engine your users run too, through a connection that only development builds have.
+
+<Diagram
+  name="shipping/debugging/how-devtools-connects"
+  alt="Two dashed bands. Your computer holds two grey boxes joined by a two-way arrow: React Native DevTools, desktop app, or VS Code; and Metro: serves the bundle and relays the debugger. A two-way blue arrow labelled WebSocket goes from Metro to the other band, the phone, development build, where a purple box says: Hermes on the JavaScript thread: runs your code, stops at breakpoints. Below it, a green box: main thread: keeps drawing, scrolling and running native animations. A blue box below says: DevTools talks to Hermes through Metro. At a breakpoint only the JavaScript thread stops: the screen still scrolls, but nothing that needs JavaScript happens until you resume. Caption: grey runs on your computer, purple is the engine, green is native code. Release builds leave all of this out."
+/>
+
+Hermes has a debugger built in, which speaks the Chrome DevTools Protocol, the same one Chrome uses to debug web pages. The app opens a WebSocket to Metro, the server on your computer that also sends it the bundle, and Metro passes messages between Hermes and DevTools. Since React Native 0.85, more than one tool can connect at once, so DevTools, an editor and an AI agent can all watch the same app.
+
+Because the debugger is Hermes itself, what you step through is what runs on the phone, with the phone's timing. Metro's source maps let DevTools show your original files instead of the bundle.
+
+Pausing stops only the JavaScript thread. The main thread keeps going, so the screen still draws and lists still scroll, but every tap that needs a JavaScript handler, every timer and every state update waits until you resume. The app shows a "Paused in Debugger" overlay while it's stopped, and tapping it resumes.
+
+## React Native DevTools
+
+Open DevTools by pressing <kbd>j</kbd> in the terminal where Metro or Expo CLI is running, or choose **Open DevTools** from the Dev Menu. The Dev Menu opens when you shake the phone, press <kbd>Cmd</kbd>+<kbd>M</kbd> in an Android emulator or <kbd>Ctrl</kbd>+<kbd>Cmd</kbd>+<kbd>Z</kbd> in the iOS Simulator, or press <kbd>m</kbd> in Expo CLI's terminal. Since React Native 0.83, DevTools opens as its own desktop app, without needing Chrome.
+
+| Panel | What it shows | Use it for |
+| --- | --- | --- |
+| Console | Your `console` output, warnings and errors, and a prompt that runs JavaScript in the app | Reading logs, and checking a value while the app runs |
+| Sources | Your original files, with breakpoints, stepping and pausing on exceptions | Following code line by line to see where a value goes wrong |
+| Network | Requests made with `fetch`, `XMLHttpRequest` and `<Image>`, and what started each one (since 0.83) | A request that fails, is sent twice, or returns something you didn't expect |
+| Performance | JavaScript, React's renders and commits, network events and your own marks on one timeline (since 0.83) | Finding what the JavaScript thread was busy with. [Measuring Performance](/docs/shipping/measuring-performance#the-performance-panel) covers it. |
+| Memory | Heap snapshots and allocations | Objects that should have been freed, like listeners kept after a screen closed |
+| Components | The React tree, with each component's props, state and hooks | Checking what a component received, without logging it |
+| Profiler | Which components rendered in each commit, and why | Renders you didn't expect. [What a Render Costs](/docs/rendering-and-state/render-cost) covers reading it. |
+
+A few things about DevTools work differently from what you might expect:
+
+- **Logs live in DevTools, not the terminal.** Since React Native 0.77, `console.log` output no longer streams to the Metro terminal. Hermes keeps the messages logged before DevTools connected and shows them when it does, so opening DevTools late doesn't lose them.
+- **LogBox steps back while DevTools is open.** LogBox is the in-app overlay for errors and warnings in a development build. With DevTools open, it hides everything except fatal errors, and the Console panel becomes the one place to look.
+- **The Network panel sees only JavaScript's requests.** A native SDK that talks to its server directly, like an analytics or ads library, never shows up there. WebSocket messages aren't shown by default either. For those, use a proxy on your computer, such as Charles or Proxyman, which sees every request the phone makes. Apps using Expo also get a separate Expo Network panel.
+
+### Stopping at a line
+
+Click a line number in Sources to set a breakpoint, or put a `debugger` statement in the code. Fast Refresh sends it to the app straight away:
+
+```tsx title="components/CartTotal.tsx"
+export function CartTotal({ items }: { items: CartItem[] }) {
+  const total = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  if (Number.isNaN(total)) {
+    debugger; // pauses here only when the total is wrong
+  }
+  return <Text>{formatPrice(total)}</Text>;
+}
+```
+
+A breakpoint inside a condition, or a conditional breakpoint set from the line number's menu, stops only in the case you care about. A breakpoint in code that runs on every render or every frame pauses the app so often that you can't reach the bug.
+
+## Native logs and native debuggers
+
+DevTools goes quiet when the problem is native. If the app crashes, the DevTools window shows "Debugging connection was closed", and the reason isn't in it. Native logs and native debuggers cover what happens there: crashes in native code, a library that fails before any JavaScript runs, and messages from native SDKs and from the system.
+
+### Reading native logs
+
+Every message from native code goes to the platform's log, and so do your `console` calls in a development build: React Native writes them there too, under its own tag. A release build still writes native messages and crash stack traces there, which makes the native log the one place a release build's own output shows up.
+
+```sh title="Native logs from a connected phone or emulator"
+# Android: only React Native's messages and your JavaScript's console output
+adb logcat "*:S" ReactNative:V ReactNativeJS:V
+
+# Android: everything, which you need for native crashes
+adb logcat
+```
+
+On iOS, the log appears in Xcode's console when you run the app from Xcode. For a build you didn't start from Xcode, open the Console app on your Mac, select the phone or simulator, and click **Start streaming**. Filter by your app's name, because the system logs far more than your app does.
+
+A native crash writes its exception and stack trace to the log just before the app closes. On Android, look for `FATAL EXCEPTION` or `AndroidRuntime`. If a JavaScript error ended the app, those lines usually carry the JavaScript error message and its minified stack.
+
+### Debugging native code
+
+To stop at a line of native code, open the native project in its IDE. With [Continuous Native Generation](/docs/expo/continuous-native-generation), generate the folders first:
+
+```sh title="Opening the native projects"
+npx expo prebuild -p ios && xed ios
+npx expo prebuild -p android && open -a "Android Studio" android
+```
+
+Run the app from Xcode or Android Studio, or attach to an app that's already running: **Debug > Attach to Process** in Xcode, or **Run > Attach to Process** in Android Studio. Breakpoints then work in your own native code and in the native code of any library, since it's all compiled into the app. Changes you make in the generated `ios` and `android` folders are lost the next time they're generated, so carry any fix back into a config plugin or a native module.
+
+## Debugging a release build
+
+Some bugs only happen in a release build, and most crashes you hear about come from one. Neither DevTools nor LogBox exists there, so you work from what the build reports.
+
+### Reproduce it on your own phone
+
+Run a release build on a phone you can plug in, as [Development and Release Builds](/docs/foundations/development-and-release-builds#which-build-is-which) describes, and watch the native log while you repeat the steps. A release build fails differently from a development build: an uncaught JavaScript error ends the app instead of showing a red screen, and the log is where its message and stack trace end up.
+
+`npx expo start --no-dev --minify` runs your JavaScript from Metro in production mode, with development checks off and the code minified. It's a quick way to check a bug caused by `__DEV__` code or by minifying, but it's still not a release build, so confirm the fix in one.
+
+### Reading crashes from users' phones
+
+App Store Connect and Xcode Organizer show crashes from TestFlight and App Store users who share analytics, and Google Play Console shows crashes in Android vitals. Both see only native crashes. When a JavaScript error ends the app, React Native turns it into a native exception, so the store's report shows React Native's own code stopping the app. Your JavaScript's stack, if it's there at all, is minified text inside the error message.
+
+A crash reporting service, like Sentry or BugSnag, runs inside the app and catches the JavaScript error itself, with its stack, before the app closes. It also catches native crashes, and attaches the device, the OS version and the build each one came from.
+
+### Making reports readable
+
+A stack trace from a release build points into code that was compiled, minified or stripped of names. Each kind of code needs a file from the exact build that crashed to turn it back into names and lines:
+
+| Code | What the trace shows | The file that reads it | Where it comes from |
+| --- | --- | --- | --- |
+| JavaScript | Positions in the minified bundle, like `index.android.bundle:1:132161` | The [source map](/docs/foundations/metro-and-the-bundle#source-maps) | Written by Metro and Hermes during the build. On iOS, only once you turn it on. |
+| iOS native code | Memory addresses | The dSYM file, Apple's debug symbols for the build | Made by Xcode when it archives the app |
+| Android Java and Kotlin | Readable names, or short made-up names if the build shrinks and obfuscates code with R8 | R8's `mapping.txt` | Made by the build when code shrinking is on |
+| Android C++ code | Memory addresses | The native debug symbols for the app's `.so` libraries | Made by the build, kept or uploaded separately |
+
+Crash reporting services read these files for you, as long as each build uploads its own. Sentry's setup, for example, adds build steps that upload the source map and debug symbols as the app is built, and stamps the bundle with an ID that ties each crash to its map. With EAS Build, the upload needs the service's auth token set as an environment variable on every build profile, or those builds upload nothing. An [update](/docs/expo/expo-update) ships a new bundle, so it needs its own source map uploaded too.
+
+## Where to start
+
+| What you see | Where to look first |
+| --- | --- |
+| A red screen in a development build | LogBox's stack trace, then a breakpoint in Sources at the first line that's yours |
+| A wrong value on screen | The Components panel, then a breakpoint where the value is computed |
+| A request that fails or never happens | The Network panel, then a proxy if a native SDK makes the request |
+| The app closes in development, and DevTools disconnects | The native log, for the native crash |
+| The app crashes at launch, before any JavaScript runs | The native log, then the native debugger |
+| It works in development and breaks in release | A release build on your phone, with the native log open |
+| A crash only users see | Your crash reporting service, with source maps and debug symbols uploaded |
+| Something is slow | [Measuring Performance](/docs/shipping/measuring-performance), before any debugger |
+
+## Common pitfalls
+
+### `console.log` prints nothing in the terminal
+
+You log a value and the Metro terminal stays empty. Since React Native 0.77, logs no longer stream to Metro. **Read them in DevTools' Console panel**, or in the native log, which also has them.
+
+### DevTools says the debugging connection was closed
+
+The DevTools window shows "Debugging connection was closed", often right after the app disappeared. The app crashed natively, was rebuilt, or lost Metro, and DevTools can't see why. **Read the native log for the crash, fix the cause, then choose Reconnect DevTools.**
+
+### The app freezes while DevTools is open
+
+Taps do nothing and timers stop, but the list still scrolls. The JavaScript thread is paused at a breakpoint, or at an exception with pause on exceptions turned on. **Look for the "Paused in Debugger" overlay, resume, and turn off pausing on caught exceptions** if the app throws and handles errors as part of its normal work.
+
+### A request doesn't show in the Network panel
+
+The app clearly talks to a server, and the Network panel shows nothing for it. The request is made by native code, like an analytics SDK, or over a WebSocket. **Inspect it with a proxy on your computer, such as Charles or Proxyman**, which sees every request the phone sends.
+
+### The store's crash report shows only React Native's code
+
+Xcode Organizer or Play Console shows a crash inside React Native's exception handling, with no sign of your code. A JavaScript error ended the app, and the store only sees the native exception React Native raised for it. **Add a crash reporting service that runs in JavaScript**, so the report carries the JavaScript error and its stack.
+
+### The stack trace is still minified after uploading source maps
+
+Crash reports still show positions like `1:132161` instead of file names. The source map came from a different build, or isn't the one the build wrote for Hermes, or the build was an update whose map was never uploaded. **Upload the maps from the build step of every build and every update**, so each one always matches the code that's running.
+
+<WhatThisReplaced>
+
+Debugging used to happen somewhere else. "Debug JS Remotely" ran your JavaScript in Chrome on your computer, on a different engine, and sent each call to the phone over [the bridge](/docs/history/the-bridge). Timing differed from the phone, and synchronous native calls didn't work at all. Flipper, a separate desktop app, showed native logs, network requests and layout through plugins built into the app.
+
+React Native 0.73 deprecated remote debugging and Flipper, 0.74 took Flipper out of new projects, and 0.76 made React Native DevTools the default. Logs stopped streaming to Metro in 0.77, and remote debugging was removed in 0.79. Network and performance panels arrived in DevTools in 0.83. [Timeline](/docs/history/timeline) covers the wider history.
+
+</WhatThisReplaced>
+
+## Related
+
+<Cards>
+  <Card title="Development and Release Builds" href="/docs/foundations/development-and-release-builds" description="Why the same error shows a red screen in one build and closes the app in the other." />
+  <Card title="Metro and the Bundle" href="/docs/foundations/metro-and-the-bundle" description="The bundle, minified names, and the source maps that undo them." />
+  <Card title="Measuring Performance" href="/docs/shipping/measuring-performance" description="When the problem is speed: release builds, profilers and field numbers." />
+  <Card title="The Bridge" href="/docs/history/the-bridge" description="Why remote debugging in Chrome could exist, and why it had to go." />
+</Cards>
+
+## Sources
+
+- [React Native DevTools](https://reactnative.dev/docs/react-native-devtools), React Native 0.88 docs (panels, Network and Performance since 0.83, "Paused in Debugger" overlay, reconnecting)
+- [Debugging Basics](https://reactnative.dev/docs/debugging), React Native docs (Dev Menu shortcuts, opening DevTools, LogBox hides non-fatal errors while DevTools is open, tools disabled in release)
+- [Debugging Native Code](https://reactnative.dev/docs/debugging-native-code), React Native docs (`adb logcat` filters, Xcode and Android Studio attach to process)
+- [Debugging Release Builds](https://reactnative.dev/docs/debugging-release-builds), React Native docs (symbolicating, source maps on Android and iOS, a map matches only its build)
+- [React Native 0.73](https://reactnative.dev/blog/2023/12/06/0.73-debugging-improvements-stable-symlinks), [0.74](https://reactnative.dev/blog/2024/04/22/release-0.74), [0.76](https://reactnative.dev/blog/2024/10/23/release-0.76-new-architecture), [0.77](https://reactnative.dev/blog/2025/01/21/version-0.77), [0.79](https://reactnative.dev/blog/2025/04/08/react-native-0.79), [0.83](https://reactnative.dev/blog/2025/12/10/react-native-0.83) and [0.85](https://reactnative.dev/blog/2026/04/07/react-native-0.85) release posts (log history kept by Hermes, Flipper removal, DevTools launch, Metro log streaming removed, remote debugging removed, desktop app, multiple debugger connections)
+- [Debugging and profiling tools](https://docs.expo.dev/debugging/tools/), Expo docs (<kbd>j</kbd> and <kbd>m</kbd> in Expo CLI, Expo Network panel, proxies, opening native projects after prebuild)
+- [Debugging runtime issues](https://docs.expo.dev/debugging/runtime-issues/), Expo docs (`--no-dev --minify`, Console app streaming, store crash reports, crash reporting services)
+- [Using Sentry](https://docs.expo.dev/guides/using-sentry/), Expo docs (source maps uploaded during EAS Build, auth token, uploading maps for EAS Update)
+- [Source maps](https://docs.sentry.io/platforms/react-native/sourcemaps/) and [Uploading debug symbols](https://docs.sentry.io/platforms/react-native/upload-debug/), Sentry docs (automatic upload from Xcode and Gradle builds, debug IDs, R8 mapping and native symbols)
