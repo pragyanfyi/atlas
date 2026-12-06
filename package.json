@@ -14,11 +14,11 @@
   },
   "dependencies": {
     "cn": "^0.5.2",
-    "fumadocs-core": "16.19.7",
-    "fumadocs-mdx": "15.6.4",
+    "fumadocs-core": "16.19.10",
+    "fumadocs-mdx": "15.6.5",
     "fumadocs-ui": "npm:@fumadocs/base-ui@16.19.7",
-    "lucide-react": "^1.81.0",
-    "next": "16.4.6",
+    "lucide-react": "^1.87.0",
+    "next": "16.5.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -28,9 +28,9 @@
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "postcss": "^8.5.32",
+    "postcss": "^8.5.34",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "@biomejs/biome": "^2.6.9"
+    "@biomejs/biome": "^2.6.10"
   }
 }
