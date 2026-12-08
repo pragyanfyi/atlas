@@ -6,6 +6,16 @@
 @import "../styles/themes/material.css";
 @import "../styles/home.css";
 
+/* Brand colour for the Atlas mark (used as text-(--atlas-brand)). Fixed: it follows light/dark only, never
+   the iOS/Material platform switch. */
+:root {
+  --atlas-brand: #0e7c86;
+}
+
+.dark {
+  --atlas-brand: #2dd4bf;
+}
+
 html {
   scrollbar-gutter: stable;
 }
