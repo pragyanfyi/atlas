@@ -29,3 +29,48 @@ html > body[data-scroll-locked] {
 #nd-page > [class~="@container"] {
   display: none;
 }
+
+/*
+ * Sidebar scroll edges: links fade out as they scroll under the header (and
+ * above the bottom edge), like shadcn's sidebar. A plain mask, no backdrop
+ * blur: blur samples the sidebar's translucent background and shows up as a
+ * grey band in dark mode. Replaces Fumadocs' own 16px mask, which has a stray
+ * ")" and never applies. Base UI's ScrollArea root marks which edges have
+ * more content, so each edge only fades when there is something past it.
+ */
+@property --sidebar-fade-top {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --sidebar-fade-bottom {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+#nd-sidebar > .flex-1 {
+  --sidebar-fade: 3rem;
+  transition:
+    --sidebar-fade-top 200ms ease,
+    --sidebar-fade-bottom 200ms ease;
+}
+
+#nd-sidebar > .flex-1[data-overflow-y-start] {
+  --sidebar-fade-top: var(--sidebar-fade);
+}
+
+#nd-sidebar > .flex-1[data-overflow-y-end] {
+  --sidebar-fade-bottom: var(--sidebar-fade);
+}
+
+#nd-sidebar > .flex-1 > :first-child {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--sidebar-fade-top),
+    #000 calc(100% - var(--sidebar-fade-bottom)),
+    transparent
+  );
+}
