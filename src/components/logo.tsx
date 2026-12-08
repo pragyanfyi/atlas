@@ -1,7 +1,11 @@
 import type { SVGProps } from "react";
+import { cn } from "@/lib/cn";
 
-/** Atlas mark: three pointed ellipses at 0°/60°/120° around a nucleus. Uses currentColor. */
-export function Logo(props: SVGProps<SVGSVGElement>) {
+/**
+ * Atlas mark: three pointed ellipses at 0°/60°/120° around a nucleus.
+ * Always in the brand teal (--atlas-brand), whatever the platform theme.
+ */
+export function Logo({ className, ...props }: SVGProps<SVGSVGElement>) {
   return (
     <svg
       viewBox="-11.5 -10 23 20"
@@ -11,6 +15,7 @@ export function Logo(props: SVGProps<SVGSVGElement>) {
       strokeLinejoin="round"
       role="img"
       aria-label="Atlas"
+      className={cn("text-(--atlas-brand)", className)}
       {...props}
     >
       <circle r={1.8} fill="currentColor" stroke="none" />

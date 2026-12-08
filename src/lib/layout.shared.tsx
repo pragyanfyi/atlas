@@ -8,7 +8,7 @@ export function baseOptions(): BaseLayoutProps {
   return {
     nav: {
       title: (
-        <span className="inline-flex items-center gap-2 text-fd-primary">
+        <span className="inline-flex items-center gap-2">
           <Logo className="size-7" />
           <span
             className={`${wordmark.className} text-xl leading-none tracking-tight text-fd-foreground`}
