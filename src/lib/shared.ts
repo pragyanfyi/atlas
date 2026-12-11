@@ -1,6 +1,8 @@
 import { createGetUrl } from "fumadocs-core/source";
 
 export const appName = "Atlas";
+export const siteDescription =
+  "What happens between your components and the pixels on screen. Hermes, JSI, Fabric, Expo and the rest, one concept at a time.";
 export const docsRoute = "/docs";
 export const docsImageRoute = "/og/docs";
 

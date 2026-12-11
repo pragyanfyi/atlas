@@ -1,11 +1,31 @@
 import { RootProvider } from "fumadocs-ui/provider/next";
 import "./global.css";
+import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import { defaultPlatform, platformScript } from "@/lib/platform";
+import { appName, siteDescription, siteUrl } from "@/lib/shared";
 
 const inter = Inter({
   subsets: ["latin"],
 });
+
+export const metadata: Metadata = {
+  metadataBase: siteUrl,
+  title: {
+    default: `${appName}: React Native, taken apart`,
+    template: `%s · ${appName}`,
+  },
+  description: siteDescription,
+  applicationName: appName,
+  openGraph: {
+    type: "website",
+    siteName: appName,
+    locale: "en_US",
+  },
+  twitter: {
+    card: "summary_large_image",
+  },
+};
 
 export default function Layout({ children }: LayoutProps<"/">) {
   return (

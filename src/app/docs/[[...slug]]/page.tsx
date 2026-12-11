@@ -11,7 +11,7 @@ import { notFound } from "next/navigation";
 import { getMDXComponents } from "@/components/mdx";
 import { PageFeedback } from "@/components/page-feedback";
 import { PageFooterNav, PageNavButtons } from "@/components/page-nav";
-import { getPageImageUrl } from "@/lib/shared";
+import { appName, getPageImageUrl } from "@/lib/shared";
 import { source } from "@/lib/source";
 
 export default async function Page(props: PageProps<"/docs/[[...slug]]">) {
@@ -60,11 +60,27 @@ export async function generateMetadata(
   const page = source.getPage(params.slug);
   if (!page) notFound();
 
+  // openGraph and twitter replace the root layout's objects, not merge
+  // with them, so the shared fields are repeated here.
+  const image = getPageImageUrl(page).url;
   return {
     title: page.data.title,
     description: page.data.description,
+    alternates: { canonical: page.url },
     openGraph: {
-      images: getPageImageUrl(page).url,
+      type: "article",
+      siteName: appName,
+      locale: "en_US",
+      url: page.url,
+      title: page.data.title,
+      description: page.data.description,
+      images: image,
+    },
+    twitter: {
+      card: "summary_large_image",
+      title: page.data.title,
+      description: page.data.description,
+      images: image,
     },
   };
 }
