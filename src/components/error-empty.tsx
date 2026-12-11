@@ -33,7 +33,7 @@ export function ErrorEmpty({
 
   return (
     <Empty>
-      <title>{`Something went wrong · ${appName}`}</title>
+      <title>{`Something went wrong · React Native Internals · ${appName}`}</title>
       <EmptyHeader>
         <EmptyMedia variant="icon">
           <TriangleAlert />
