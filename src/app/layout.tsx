@@ -1,3 +1,4 @@
+import { Analytics } from "@vercel/analytics/next";
 import { RootProvider } from "fumadocs-ui/provider/next";
 import "./global.css";
 import type { Metadata } from "next";
@@ -43,6 +44,7 @@ export default function Layout({ children }: LayoutProps<"/">) {
           dangerouslySetInnerHTML={{ __html: platformScript }}
         />
         <RootProvider>{children}</RootProvider>
+        <Analytics />
       </body>
     </html>
   );
