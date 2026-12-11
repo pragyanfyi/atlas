@@ -15,6 +15,11 @@ const config = {
         source: "/docs/:path*.txt",
         destination: "/llms.mdx/docs/:path*.txt",
       },
+      {
+        // iOS and some crawlers request this path directly, ignoring <link>.
+        source: "/apple-touch-icon.png",
+        destination: "/apple-icon.png",
+      },
     ];
   },
 };
