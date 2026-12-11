@@ -14,7 +14,7 @@ export const metadata: Metadata = {
   metadataBase: siteUrl,
   title: {
     default: `${appName}: React Native, taken apart`,
-    template: `%s · ${appName}`,
+    template: `%s · React Native Internals · ${appName}`,
   },
   description: siteDescription,
   applicationName: appName,
