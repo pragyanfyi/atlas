@@ -8,8 +8,8 @@ const docs = defineDocs({
   dir: "content/docs",
   docs: {
     schema: pageSchema,
-    // Read from git history at build time. Needs full history: on Vercel set
-    // VERCEL_DEEP_CLONE=true, otherwise the shallow clone gives wrong dates.
+    // Read from git history at build time. Needs full history, which the
+    // build script fetches on shallow clones (scripts/unshallow.sh).
     lastModified: true,
     postprocess: {
       includeProcessedMarkdown: true,
