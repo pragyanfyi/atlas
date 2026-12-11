@@ -13,6 +13,7 @@ import {
   Rocket,
   Smartphone,
 } from "lucide-react";
+import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { ExplodedPhone } from "@/components/home/exploded-phone";
@@ -20,6 +21,10 @@ import { Logo } from "@/components/logo";
 import { cn } from "@/lib/cn";
 import { gitConfig } from "@/lib/shared";
 import { source } from "@/lib/source";
+
+export const metadata: Metadata = {
+  alternates: { canonical: "/" },
+};
 
 type Section = {
   slug: string;

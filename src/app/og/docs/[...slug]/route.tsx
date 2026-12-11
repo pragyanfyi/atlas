@@ -1,6 +1,6 @@
-import { generateOGImage } from "fumadocs-ui/og";
 import { notFound } from "next/navigation";
-import { appName, getPageImageUrl } from "@/lib/shared";
+import { renderPageImage } from "@/lib/og/render";
+import { getPageImageUrl } from "@/lib/shared";
 import { source } from "@/lib/source";
 
 export const revalidate = false;
@@ -13,10 +13,10 @@ export async function GET(
   const page = source.getPage(slug.slice(0, -1));
   if (!page) notFound();
 
-  return generateOGImage({
+  return renderPageImage({
+    section: sectionTitle(page.slugs[0]),
     title: page.data.title,
     description: page.data.description,
-    site: appName,
   });
 }
 
@@ -25,4 +25,20 @@ export function generateStaticParams() {
     lang: page.locale,
     slug: getPageImageUrl(page).segments,
   }));
+}
+
+/** The sidebar name of a page's section ("Foundations"), from meta.json. */
+function sectionTitle(sectionSlug: string | undefined) {
+  if (!sectionSlug) return undefined;
+  const sectionUrl = `/docs/${sectionSlug}`;
+  const folder = source
+    .getPageTree()
+    .children.find(
+      (node) =>
+        node.type === "folder" &&
+        node.children.some(
+          (child) => child.type === "page" && child.url === sectionUrl,
+        ),
+    );
+  return typeof folder?.name === "string" ? folder.name : undefined;
 }
